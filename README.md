@@ -96,4 +96,4 @@ The website is https://alazy.app/print/, kept with the other Lazy apps' pages in
 
 ## Licence
 
-PolyForm Noncommercial 1.0.0: free for personal, study and research use, and commercial use needs written permission. The source is available, but this is not an open source licence. See `LICENSE`.
+The code is copyright Alazy Inc., all rights reserved (see `LICENSE`). Third-party components keep their own licenses (`THIRD-PARTY-NOTICES.txt`).

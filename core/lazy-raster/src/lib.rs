@@ -1,5 +1,5 @@
 //! PWG raster and Apple raster writers.
-//! Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+//! Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 mod pwg;
 mod sheet;

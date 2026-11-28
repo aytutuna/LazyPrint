@@ -1,4 +1,4 @@
-// Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+// Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 //! The sheets of a job as the pages of one PDF, the way Lazy Print's Windows writer lays them out through PDFium: each
 //! placed PDF page is a form with its own matrix and crop, so it stays vector; a picture is an image; borders, test page

@@ -1,4 +1,4 @@
-// Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+// Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 //! The paper size catalogue and the rules for reading, naming and matching sizes. Sizes are in points.
 

@@ -1,6 +1,6 @@
 //! Network printers as discovery reports them, merged into one endpoint per printer with the
 //! addresses to try in order.
-//! Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+//! Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 use crate::address::{PrinterAddress, lacks_zone};
 use crate::txt::{TxtRecord, uuid_key};

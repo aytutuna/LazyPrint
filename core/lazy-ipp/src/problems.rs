@@ -1,6 +1,6 @@
 //! printer-state-reasons as problems a user can act on. The words are the same as in the Swift
 //! and C# twins.
-//! Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+//! Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 /// A problem a printer reports: `title` says what is wrong, `advice` what to do.
 #[derive(Clone, Debug, PartialEq, Eq)]

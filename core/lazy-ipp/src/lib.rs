@@ -1,5 +1,5 @@
 //! IPP for Lazy Print: the message codec, the requests a printer is sent and what it answers.
-//! Required Notice: Copyright (c) 2026 Alazy Inc. (https://alazy.app)
+//! Copyright (c) 2026 Alazy Inc. All rights reserved.
 
 pub mod address;
 pub mod capabilities;
