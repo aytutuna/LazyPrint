@@ -619,14 +619,49 @@ fn matrix_text(m: Matrix) -> String {
     m.0.iter().map(|v| num(*v)).collect::<Vec<_>>().join(" ")
 }
 
-/// `text` as the bytes of a literal string in a font with WinAnsiEncoding: Latin-1 as it is, anything else a question mark.
+/// The characters of Windows-1252 at 0x80 to 0x9F, which WinAnsiEncoding has where Latin-1 has controls.
+const WIN_1252: [(char, u8); 27] = [
+    ('\u{20AC}', 0x80),
+    ('\u{201A}', 0x82),
+    ('\u{0192}', 0x83),
+    ('\u{201E}', 0x84),
+    ('\u{2026}', 0x85),
+    ('\u{2020}', 0x86),
+    ('\u{2021}', 0x87),
+    ('\u{02C6}', 0x88),
+    ('\u{2030}', 0x89),
+    ('\u{0160}', 0x8A),
+    ('\u{2039}', 0x8B),
+    ('\u{0152}', 0x8C),
+    ('\u{017D}', 0x8E),
+    ('\u{2018}', 0x91),
+    ('\u{2019}', 0x92),
+    ('\u{201C}', 0x93),
+    ('\u{201D}', 0x94),
+    ('\u{2022}', 0x95),
+    ('\u{2013}', 0x96),
+    ('\u{2014}', 0x97),
+    ('\u{02DC}', 0x98),
+    ('\u{2122}', 0x99),
+    ('\u{0161}', 0x9A),
+    ('\u{203A}', 0x9B),
+    ('\u{0153}', 0x9C),
+    ('\u{017E}', 0x9E),
+    ('\u{0178}', 0x9F),
+];
+
+/// `text` as the bytes of a literal string in a font with WinAnsiEncoding: Windows-1252 as it is, anything else a question
+/// mark. The Turkish letters of the dotted and dotless i, s and g are not in it: they need an embedded font.
 fn winansi(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let code = c as u32;
         let byte = match code {
             0x20..=0x7E | 0xA0..=0xFF => code as u8,
-            _ => b'?',
+            _ => WIN_1252
+                .iter()
+                .find(|(ch, _)| *ch == c)
+                .map_or(b'?', |(_, byte)| *byte),
         };
         match byte {
             b'\\' | b'(' | b')' => {

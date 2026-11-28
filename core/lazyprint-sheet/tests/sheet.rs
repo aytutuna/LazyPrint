@@ -919,3 +919,110 @@ fn an_encrypted_pdf_is_not_opened_so_its_pages_are_drawn_as_pictures() {
     let seen = read(writer.save());
     assert_eq!((seen.forms.len(), seen.images.len()), (0, 1));
 }
+
+#[test]
+fn text_in_windows_1252_keeps_its_dashes_quotes_and_euro_sign() {
+    let items = [TestPageItem::Text {
+        value: "HP \u{2013} B\u{fc}ro \u{20ac} \u{201c}x\u{201d} \u{2122} \u{131}".into(),
+        at: (50.0, 100.0),
+        size: 10.0,
+        bold: false,
+    }];
+    let pdf = write(vec![], &[(&side(vec![]), LETTER)], &items, false);
+    let mut document = open(pdf);
+    let pages = document.pages();
+    let content = String::from_utf8(pages[0].contents(&mut document)).unwrap();
+    // 0x96 is the en dash, 0xFC u with diaeresis, 0x80 the euro, 0x93 and 0x94 the quotes, 0x99 the trade mark; the
+    // dotless i is not in the encoding.
+    assert!(
+        content.contains(r"(HP \226 B\374ro \200 \223x\224 \231 ?)"),
+        "{content}"
+    );
+}
+
+/// The renderer of a document the user has turned: the picture comes turned, as the Windows renderer's does.
+struct TurnedHalves(u8);
+
+impl PageRenderer for TurnedHalves {
+    fn render(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: Option<LayoutRect>,
+        w: usize,
+        h: usize,
+    ) -> Option<Picture> {
+        let mut rgb = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let (u, v) = (x as f64 / w as f64, y as f64 / h as f64);
+                let red = match self.0 {
+                    0 => u < 0.5,
+                    1 => v < 0.5,
+                    2 => u >= 0.5,
+                    _ => v >= 0.5,
+                };
+                rgb.extend(if red { [255, 0, 0] } else { [0, 0, 255] });
+            }
+        }
+        Some(Picture {
+            width: w,
+            height: h,
+            rgb,
+            alpha: None,
+        })
+    }
+}
+
+#[test]
+fn a_picture_the_user_turned_is_drawn_turned() {
+    let cases = [
+        (0u8, (206.0, 396.0), (406.0, 396.0)),
+        (1, (306.0, 296.0), (306.0, 496.0)),
+        (2, (406.0, 396.0), (206.0, 396.0)),
+        (3, (306.0, 496.0), (306.0, 296.0)),
+    ];
+    for (turns, red, blue) in cases {
+        let frame = if turns % 2 == 1 {
+            rect(206.0, 196.0, 200.0, 400.0)
+        } else {
+            rect(106.0, 296.0, 400.0, 200.0)
+        };
+        let mut writer = SheetWriter::new(
+            vec![DocumentSource {
+                pdf: None,
+                user_turns: vec![turns],
+            }],
+            TurnedHalves(turns),
+        );
+        writer.add_side(
+            &side(vec![place(0, 0, frame, 0, None)]),
+            LETTER,
+            150.0,
+            &[],
+            false,
+            false,
+        );
+        let quad = read(writer.save()).images[0];
+        // The picture's own coordinates of a point on the paper: u across, v up from the bottom row.
+        let unit = |p: (f64, f64)| {
+            let (o, a, b) = (quad[0], quad[1], quad[3]);
+            let (ax, ay, bx, by) = (a.0 - o.0, a.1 - o.1, b.0 - o.0, b.1 - o.1);
+            let det = ax * by - ay * bx;
+            let (dx, dy) = (p.0 - o.0, p.1 - o.1);
+            ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det)
+        };
+        let is_red = |p: (f64, f64)| {
+            let (u, v) = unit(p);
+            let v = 1.0 - v; // from the top row
+            match turns {
+                0 => u < 0.5,
+                1 => v < 0.5,
+                2 => u >= 0.5,
+                _ => v >= 0.5,
+            }
+        };
+        assert!(is_red(red), "turns {turns}: red half");
+        assert!(!is_red(blue), "turns {turns}: blue half");
+    }
+}
