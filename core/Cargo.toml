@@ -7,6 +7,7 @@ members = [
     "lazyprint-layout",
     "lazyprint-paper",
     "lazyprint-settings",
+    "lazyprint-sheet",
     "testdata-check",
 ]
 
@@ -20,3 +21,8 @@ publish = false
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+# One commit of the shared kit, so a build never moves with its main.
+lazy-pdf-filters = { git = "https://github.com/aytutuna/LazyKit", rev = "66ebadaaf1f104a8f6673a7f870d78be30c6d324" }
+lazy-pdf-syntax = { git = "https://github.com/aytutuna/LazyKit", rev = "66ebadaaf1f104a8f6673a7f870d78be30c6d324" }
+lazy-pdf-write = { git = "https://github.com/aytutuna/LazyKit", rev = "66ebadaaf1f104a8f6673a7f870d78be30c6d324" }

@@ -1,0 +1,16 @@
+[package]
+name = "lazyprint-sheet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+lazyprint-layout = { path = "../lazyprint-layout" }
+lazy-pdf-filters.workspace = true
+lazy-pdf-syntax.workspace = true
+lazy-pdf-write.workspace = true
+
+[dev-dependencies]
+sha2 = "0.10"
