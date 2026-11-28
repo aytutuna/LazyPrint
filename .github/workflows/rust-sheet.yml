@@ -1,0 +1,44 @@
+name: Rust sheet PDF
+
+on:
+  push:
+    branches: [main, 'ci/**']
+    paths:
+      - core/lazyprint-sheet/**
+      - core/lazyprint-layout/**
+      - core/testdata/sheet-pdf/**
+      - core/Cargo.toml
+      - core/Cargo.lock
+      - Tests/Fixtures/Documents/**
+      - .github/workflows/rust-sheet.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: core
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The test documents are the fixtures the apps' own tests read
+        shell: bash
+        working-directory: core/testdata/sheet-pdf
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test "$(find . -type f ! -name SHA256SUMS ! -name .gitattributes | wc -l)" = "$(wc -l < SHA256SUMS)"
+          while read -r _ file; do cmp "${file#\*}" "../../../Tests/Fixtures/Documents/${file#\*}"; done < SHA256SUMS
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: core
+      - run: cargo test --locked -p lazyprint-sheet
