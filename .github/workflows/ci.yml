@@ -219,7 +219,7 @@ jobs:
           for runtime, entries in devices.items():
               if ".SimRuntime.iOS-" not in runtime:
                   continue
-              match = re.search(r"iOS-(d+(?:-d+)*)$", runtime)
+              match = re.search(r"iOS-(\d+(?:-\d+)*)$", runtime)
               if not match:
                   continue
               version = tuple(int(part) for part in match.group(1).split("-"))
