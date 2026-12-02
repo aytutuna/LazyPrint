@@ -107,7 +107,7 @@ jobs:
 
   mac-store:
     # The sandboxed Mac App Store target (mac/project.yml), built on the image and Xcode macappstore.yml uploads with
-    # (macos-26, Xcode 27.2), so a compiler or SDK break shows here and not at upload. Signed ad hoc, which still puts the
+    # (xcode-27, Xcode 27.2), so a compiler or SDK break shows here and not at upload. Signed ad hoc, which still puts the
     # entitlements in the binary; the upload workflow signs it for real.
     needs: macos
     runs-on: xcode-27
@@ -166,10 +166,9 @@ jobs:
 
   ios:
     # The shared Swift suite (LazyPrintTests, on the iPhone leg only) and the app's own tests on the iOS Simulator, once the
-    # macOS job is green: one leg on an iPhone and one on an iPad, each with its own screenshots. The macos-26 image (arm64)
-    # ships Xcode 26.0.1 through 26.6 with 26.6 as its default, and iOS Simulator runtimes 26.2, 26.4 and 26.5; select 26.6
-    # explicitly so a change of the image's default Xcode cannot change the toolchain silently. Source:
-    # actions/runner-images, images/macos/macos-26-arm64-Readme.md.
+    # macOS job is green: one leg on an iPhone and one on an iPad, each with its own screenshots. The xcode-27 image (macOS 27, arm64)
+    # ships Xcode 27.2 (not its default, 27.1) and iOS Simulator runtimes 27.0, 27.1 and 27.2; select 27.2
+    # explicitly so a change of the image's default Xcode cannot change the toolchain silently.
     needs: macos
     name: ${{ matrix.job }}
     strategy:
