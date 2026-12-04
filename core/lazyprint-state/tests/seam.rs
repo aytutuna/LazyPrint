@@ -1772,3 +1772,15 @@ fn a_text_document_is_laid_out_on_the_chosen_paper() {
         a5
     );
 }
+
+#[test]
+fn lazy_scan_found_after_startup_makes_scan_and_print_available() {
+    let mut rig = Rig::quiet();
+    assert!(rig.core.task_availability(PrintTask::ScanAndPrint).is_err());
+    let before = rig.core.snapshot().revision;
+
+    rig.act(|c| c.set_lazy_scan_installed(true));
+
+    assert!(rig.core.task_availability(PrintTask::ScanAndPrint).is_ok());
+    assert!(rig.core.snapshot().revision > before);
+}

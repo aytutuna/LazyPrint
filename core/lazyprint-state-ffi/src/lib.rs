@@ -235,6 +235,11 @@ impl StateCore {
         Ok(())
     }
 
+    pub fn set_lazy_scan_installed(&self, installed: bool) -> Result<(), StateError> {
+        self.core()?.set_lazy_scan_installed(installed);
+        Ok(())
+    }
+
     pub fn restore_backs(&self) -> Result<(), StateError> {
         self.core()?.restore_backs();
         Ok(())

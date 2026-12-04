@@ -379,6 +379,11 @@ impl Core {
     pub fn task(&self) -> Option<PrintTask> {
         self.task
     }
+    /// Whether Lazy Scan is installed is looked for after the app starts, since the look can take a while.
+    pub fn set_lazy_scan_installed(&mut self, installed: bool) {
+        self.revision += 1;
+        self.lazy_scan_installed = installed;
+    }
     pub fn is_first_run(&self) -> bool {
         self.is_first_run
     }
