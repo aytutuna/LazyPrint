@@ -168,6 +168,7 @@ public static class SettingsStore
     private const string SettingsFile = "settings.json";
     private const string PrintersFile = "printers.json";
     private const string PresetsFile = "presets.json";
+    private const string PendingBacksFile = "pending-backs.json";
 
     /// <summary>
     /// null when there are no saved settings yet, or the file could not be loaded. A file that
@@ -208,4 +209,37 @@ public static class SettingsStore
 
     internal static void SavePresets(List<UserPreset> presets, string directory) =>
         StoreFiles.Write(presets, Path.Combine(directory, PresetsFile));
+
+    /// <summary>The two-sided job waiting for its backs, as the state machine wrote it; null when there is none.</summary>
+    internal static string? LoadPendingBacks(string directory)
+    {
+        try
+        {
+            return File.ReadAllText(Path.Combine(directory, PendingBacksFile));
+        }
+        catch (Exception e) when (StoreFiles.IsNoSuchFile(e) || e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Keeps the text, or removes the file when it is null. Best effort, like the other stores.</summary>
+    internal static void SavePendingBacks(string? json, string directory)
+    {
+        string path = Path.Combine(directory, PendingBacksFile);
+        try
+        {
+            if (json is null)
+            {
+                File.Delete(path);
+                return;
+            }
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(path, json);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Could not keep the backs waiting: {e.Message}");
+        }
+    }
 }
