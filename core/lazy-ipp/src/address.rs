@@ -6,6 +6,7 @@
 //! so a printer-uri is always ipp or ipps.
 
 use crate::txt::DEFAULT_PATH;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -45,7 +46,7 @@ impl fmt::Display for AddressError {
 
 impl std::error::Error for AddressError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrinterAddress {
     /// ipps (IPP over TLS) instead of plain ipp.
     pub secure: bool,

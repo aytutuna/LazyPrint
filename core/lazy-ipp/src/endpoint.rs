@@ -4,9 +4,10 @@
 
 use crate::address::{PrinterAddress, lacks_zone};
 use crate::txt::{TxtRecord, uuid_key};
+use serde::{Deserialize, Serialize};
 
 /// One DNS-SD service instance of a network printer: _ipp._tcp (`secure` false) or _ipps._tcp.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Service {
     /// e.g. "HP Color LaserJet MFP M479fdw (A1B2C3)".
     pub instance_name: String,
@@ -22,7 +23,7 @@ pub struct Service {
 }
 
 /// A discovered printer: its _ipp and _ipps services merged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     /// "uuid:" and the TXT UUID's key, or "name:" and the lowercase instance name without a UUID.
     pub key: String,

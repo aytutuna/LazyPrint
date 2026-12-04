@@ -2,6 +2,7 @@ use crate::{JobContext, JobPlan, JobPrinter};
 use lazyprint_layout::{LayoutInsets, LayoutSize, PrintableArea, Scaling, Sides};
 use lazyprint_paper::{AUTO_MEDIA, MediaMember, MemberValue, match_size};
 use lazyprint_settings::{ColorChoice, PrintSettings, QualityChoice};
+use serde::{Deserialize, Serialize};
 
 /// The paper of a job: the media-col members to send (none when the printer picks from the name) and the PWG name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +28,7 @@ pub struct JobTicket {
 }
 
 /// A job of this session, as the Jobs tab lists it. The names are the contract's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
     Preparing,
     Sending,

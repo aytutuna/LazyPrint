@@ -5,6 +5,7 @@ use crate::{
     pwg_size, sheet_id,
 };
 use lazyprint_layout::{LayoutInsets, LayoutSize, PrintableArea};
+use serde::{Deserialize, Serialize};
 
 /// The paper type value that lets the printer pick.
 pub const AUTO_MEDIA: &str = "auto";
@@ -21,7 +22,7 @@ const MAX_LISTED: usize = 500;
 const TYPED_PREFIX: &str = "custom_sheet_";
 
 /// The margins of a media-col entry, in hundredths of a millimetre.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaMargins {
     pub top: i32,
     pub left: i32,
@@ -37,7 +38,8 @@ impl MediaMargins {
 
 /// A value of a media-col member, as far as the entries a printer lists and the ones a job sends use them. Name, Text
 /// and Octets keep the tag the printer used, so the member goes back the way it came.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum MemberValue {
     Integer(i32),
     Keyword(String),
@@ -49,7 +51,7 @@ pub enum MemberValue {
 }
 
 /// A named member of a media-col, with one or more values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaMember {
     pub name: String,
     pub values: Vec<MemberValue>,
@@ -74,7 +76,7 @@ impl MediaMember {
 /// One media-col entry (of media-col-database or media-col-ready), sizes in hundredths of a millimetre as a printer
 /// reports them. A size the printer takes in a range (custom sizes) is variable: its upper bounds are the width and
 /// height, and it never matches a paper.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaEntry {
     pub width: i32,
     pub height: i32,
@@ -141,7 +143,7 @@ impl MediaEntry {
 }
 
 /// What the layout needs to know of a printer's paper: its media lists.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrinterMedia {
     pub media_col_database: Vec<MediaEntry>,
     pub media_col_ready: Vec<MediaEntry>,

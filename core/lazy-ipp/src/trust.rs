@@ -6,6 +6,7 @@
 //! stack of each platform hands the presented certificate to [`CertificateValidator`].
 
 use crate::txt::uuid_key;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -17,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_ADDRESSES: usize = 8;
 
 /// What the trust store says about a certificate a printer presented.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     /// Neither this certificate nor the printer has been trusted before.
     Unknown,
@@ -30,7 +31,7 @@ pub enum Verdict {
 }
 
 /// One trusted printer certificate (an entry of ipp-trust.json).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrustedCertificate {
     /// SHA-256 of the certificate's public key (SubjectPublicKeyInfo), lowercase hex.
     pub fingerprint: String,
@@ -504,7 +505,7 @@ pub fn format_fingerprint(fingerprint: &str, bytes_per_line: usize) -> String {
 }
 
 /// A certificate was refused: not trusted yet, changed, or unusable.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CertificateError {
     pub verdict: Verdict,
     pub device_name: String,

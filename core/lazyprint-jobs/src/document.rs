@@ -1,7 +1,9 @@
 use lazyprint_layout::LayoutSize;
+use serde::{Deserialize, Serialize};
 
 /// What a document is, as far as the job's printing rules care.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum DocumentKind {
     Pdf { encrypted: bool },
     Photo,
@@ -11,7 +13,7 @@ pub enum DocumentKind {
 /// A document the user picked: its pages at the size the file shows them (a PDF page's /Rotate or a photo's
 /// orientation applied, the user's turns not). `turns` are the user's quarter turns clockwise per page, 0 to 3; empty
 /// means none turned.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LoadedDocument {
     pub name: String,
     pub kind: DocumentKind,

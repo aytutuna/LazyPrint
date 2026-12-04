@@ -1,18 +1,18 @@
 use crate::{DecodeError, PrintSettings, TASKS, lenient, parse_document};
 use lazyprint_layout::PageSelection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A name and the option values it sets: everything in the settings but the printer, the task, copies, the page
 /// selection and the order.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserPreset {
     pub name: String,
     pub settings: PrintSettings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresetNameCheck {
     Ok,
     Empty,

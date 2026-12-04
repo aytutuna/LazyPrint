@@ -2,11 +2,12 @@
 //! PWG 5100.14): where the IPP resource lives, what the printer is and roughly what it can do,
 //! known before connecting to it.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const DEFAULT_PATH: &str = "ipp/print";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxtRecord {
     /// The IPP resource path below the host, without slashes ("ipp/print" unless the printer says otherwise; "" for the root).
     pub resource_path: String,

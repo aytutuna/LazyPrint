@@ -4,8 +4,9 @@ use crate::codec::{Attribute, Message, Value, Version};
 use lazyprint_paper::{
     MediaEntry, MediaMargins, MediaMember, MemberValue, PaperRange, PrinterMedia,
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrinterState {
     #[default]
     Idle,
@@ -14,7 +15,7 @@ pub enum PrinterState {
 }
 
 /// One ink or toner supply. The level is a percent; -1 is unknown, -2 unavailable, -3 some left.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkerSupply {
     pub name: String,
     pub color: String,
@@ -24,7 +25,7 @@ pub struct MarkerSupply {
     pub high_level: Option<i32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub name: String,
     pub make_and_model: String,

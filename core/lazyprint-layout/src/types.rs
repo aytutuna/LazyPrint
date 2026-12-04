@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSize {
     pub width: f64,
     pub height: f64,
@@ -15,7 +15,7 @@ pub struct LayoutRect {
 }
 
 /// Distances from the four edges of a sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutInsets {
     pub top: f64,
     pub left: f64,

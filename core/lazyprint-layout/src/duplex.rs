@@ -33,7 +33,7 @@ pub struct DuplexPass {
 }
 
 /// The answer to "Do the arrows on both sides point to the same edge?".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DuplexCheckAnswer {
     SameEdge,
     OppositeEdges,

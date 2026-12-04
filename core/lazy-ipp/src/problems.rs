@@ -2,8 +2,10 @@
 //! and C# twins.
 //! Copyright (c) 2026 Alazy Inc. All rights reserved.
 
+use serde::{Deserialize, Serialize};
+
 /// A problem a printer reports: `title` says what is wrong, `advice` what to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
     pub title: String,
     pub advice: String,

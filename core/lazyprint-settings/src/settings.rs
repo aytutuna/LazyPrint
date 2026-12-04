@@ -83,6 +83,49 @@ fn write_millimetres<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok,
     }
 }
 
+/// Read the way `from_json` reads a settings file: a field that is missing or wrong stays at its default.
+impl<'de> Deserialize<'de> for PrintSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// For `#[serde(with)]`: the settings as the file keeps them plus the three values the file leaves out (copies, the
+/// page selection and the order), for the places that must carry the whole of what a job will print.
+pub mod whole {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        settings: &PrintSettings,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut value = serde_json::to_value(settings).map_err(serde::ser::Error::custom)?;
+        if let Value::Object(object) = &mut value {
+            object.insert("copies".into(), settings.copies.into());
+            object.insert(
+                "pageSelection".into(),
+                serde_json::to_value(settings.page_selection).map_err(serde::ser::Error::custom)?,
+            );
+            object.insert("reverseOrder".into(), settings.reverse_order.into());
+        }
+        value.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PrintSettings, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let mut settings = PrintSettings::from_value(&value).map_err(serde::de::Error::custom)?;
+        if let Value::Object(object) = &value {
+            settings.copies = lenient(object, "copies", settings.copies);
+            settings.page_selection = lenient(object, "pageSelection", settings.page_selection);
+            settings.reverse_order = lenient(object, "reverseOrder", settings.reverse_order);
+        }
+        Ok(settings)
+    }
+}
+
 impl Default for PrintSettings {
     fn default() -> Self {
         Self {

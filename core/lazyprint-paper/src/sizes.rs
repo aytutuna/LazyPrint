@@ -1,5 +1,6 @@
 use crate::{ALL, PaperGroup, PaperSize};
 use lazyprint_layout::LayoutSize;
+use serde::{Deserialize, Serialize};
 
 /// A size matches a sheet when each side is within this many points (0.05 in): rounding in drivers.
 pub const FIT_TOLERANCE: f64 = 0.05 * 72.0;
@@ -60,7 +61,7 @@ const CUPS_NAMES: &[(&str, &str)] = &[
 
 /// The sizes a printer takes in a range (custom sizes), in hundredths of a millimetre: the width is the x-dimension
 /// and the height the y-dimension, as media-size-supported lists them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperRange {
     pub min_width: i32,
     pub max_width: i32,

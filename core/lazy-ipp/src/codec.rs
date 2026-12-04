@@ -1,9 +1,10 @@
 //! IPP messages as bytes (RFC 8010).
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// An IPP version. 2.0 is sent; 1.x and 2.x are read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub major: u8,
     pub minor: u8,

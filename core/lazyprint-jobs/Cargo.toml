@@ -10,6 +10,7 @@ publish.workspace = true
 lazyprint-layout = { path = "../lazyprint-layout" }
 lazyprint-paper = { path = "../lazyprint-paper" }
 lazyprint-settings = { path = "../lazyprint-settings" }
+serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

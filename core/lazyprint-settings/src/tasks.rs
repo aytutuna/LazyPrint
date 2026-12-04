@@ -1,9 +1,11 @@
 use crate::{AUTO, ColorChoice, PrintSettings, QualityChoice};
 use lazyprint_layout::{MarginChoice, Scaling, Sides};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// The built-in presets. A task's raw value is what settings keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PrintTask {
     Document,
     TwoSided,
@@ -181,7 +183,7 @@ pub fn task_definition(task: PrintTask) -> &'static TaskDefinition {
         .expect("every task has a definition")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppPlatform {
     Windows,
     Mac,
