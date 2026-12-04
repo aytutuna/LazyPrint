@@ -112,6 +112,7 @@ name = "lazy-ipp"
 version = "0.1.0"
 dependencies = [
  "lazyprint-paper",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -136,6 +137,7 @@ name = "lazyprint-paper"
 version = "0.1.0"
 dependencies = [
  "lazyprint-layout",
+ "serde",
 ]
 
 [[package]]

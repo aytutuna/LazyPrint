@@ -12,4 +12,5 @@ lazyprint-jobs = { path = "../lazyprint-jobs" }
 lazyprint-layout = { path = "../lazyprint-layout" }
 lazyprint-paper = { path = "../lazyprint-paper" }
 lazyprint-settings = { path = "../lazyprint-settings" }
+serde.workspace = true
 serde_json.workspace = true

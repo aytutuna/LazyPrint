@@ -4,9 +4,10 @@ use lazy_ipp::capabilities::Capabilities;
 use lazy_ipp::endpoint::{Endpoint, Service};
 use lazy_ipp::trust::CertificateError;
 use lazyprint_layout::LayoutSize;
+use serde::{Deserialize, Serialize};
 
 /// Timers the core asks the platform to run; when one runs out the platform sends `Event::Timer`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Timer {
     /// The alert about a left-out file has gone, so the next password may be asked.
     NextPassword,
@@ -19,7 +20,8 @@ pub enum Timer {
 /// What the core asks of the platform. Every effect that reads something (queues, capabilities, a network printer, a
 /// file, a text layout) must be answered, with its failure event when it cannot be done: the core waits for the answer
 /// and, for some reads, does not ask again until it comes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum Effect {
     /// Read the system's print queues; answered by `QueuesRead`, or `QueuesFailed` to keep the last list.
     ReadQueues,
@@ -102,8 +104,9 @@ pub enum Effect {
 }
 
 /// What the platform tells the core.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
+#[serde(tag = "t", content = "c")]
 pub enum Event {
     QueuesRead(Vec<SystemQueue>),
     /// The queues could not be read; the last list stays.

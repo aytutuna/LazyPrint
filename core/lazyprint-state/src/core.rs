@@ -11,10 +11,12 @@ use lazyprint_settings::{
     UserPreset, apply_preset, apply_task, check_preset_name, find_preset, make_preset,
     preset_matches, same_name, task_availability,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// What the app starts from: the files it keeps and what the system says about itself.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Startup {
     pub platform: Option<AppPlatform>,
     /// A two-letter region code, which decides the usual paper.
@@ -132,12 +134,13 @@ pub struct Core {
 }
 
 /// Everything a view shows, as of now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: u64,
     pub printers: Vec<PrinterInfo>,
     pub selected_printer: Option<String>,
     pub capabilities: Option<Capabilities>,
+    #[serde(with = "lazyprint_settings::whole")]
     pub settings: PrintSettings,
     pub task: Option<PrintTask>,
     pub current_task: Option<PrintTask>,
@@ -146,6 +149,7 @@ pub struct Snapshot {
     pub documents: Vec<Document>,
     pub page_range: String,
     pub page_range_error: Option<String>,
+    #[serde(skip)]
     pub job_plan: Option<JobPlan>,
     pub preview_side: usize,
     pub duplex_card: Option<DuplexCard>,

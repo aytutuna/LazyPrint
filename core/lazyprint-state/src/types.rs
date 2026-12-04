@@ -4,17 +4,18 @@ use lazy_ipp::endpoint::Endpoint;
 use lazy_ipp::problems::{Problem, describe};
 use lazy_ipp::trust::CertificateError;
 use lazyprint_jobs::{JobPlan, JobState, LoadedDocument};
-use lazyprint_layout::LayoutSize;
+use lazyprint_layout::{LayoutInsets, LayoutSize, PrintableArea, SheetPlan};
 use lazyprint_settings::PrintSettings;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrinterRoute {
     System,
     Ipp,
     Demo,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrinterState {
     Unknown,
     Idle,
@@ -24,7 +25,7 @@ pub enum PrinterState {
 }
 
 /// One ink or toner supply; `level` is a percent, none when the printer does not say.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Supply {
     pub name: String,
     pub color: Option<String>,
@@ -33,7 +34,7 @@ pub struct Supply {
 }
 
 /// What the system says about a queue, kept apart from what IPP says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueStatus {
     pub state: PrinterState,
     pub problems: Vec<Problem>,
@@ -41,7 +42,7 @@ pub struct QueueStatus {
 
 /// One physical printer as the app lists it. The id is stable across runs: "system:" and the queue's name, "ipp:" and
 /// the printer's UUID for a network printer without a queue, "demo" for the demo printer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrinterInfo {
     pub id: String,
     pub name: String,
@@ -59,7 +60,7 @@ pub struct PrinterInfo {
 pub const DEMO_ID: &str = "demo";
 pub const DEMO_NAME: &str = "Demo Printer";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueState {
     Paused,
     Error,
@@ -74,7 +75,7 @@ pub enum QueueState {
 }
 
 /// A print queue the system has set up.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SystemQueue {
     pub name: String,
     pub model: Option<String>,
@@ -123,7 +124,7 @@ pub(crate) fn queue_problems(states: &[QueueState]) -> Vec<Problem> {
 }
 
 /// What a network printer answered at one address.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AddressCheck {
     pub address: PrinterAddress,
     pub capabilities: Option<Capabilities>,
@@ -132,7 +133,7 @@ pub struct AddressCheck {
 }
 
 /// A certificate the user is asked about.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CertificateRequest {
     pub certificate: CertificateError,
     pub name: String,
@@ -140,7 +141,7 @@ pub struct CertificateRequest {
 }
 
 /// An error or a notice for the bar above the content.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppError {
     pub title: String,
     pub detail: String,
@@ -150,13 +151,13 @@ pub struct AppError {
 }
 
 /// A locked PDF the alert asks the password of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordRequest {
     pub name: String,
     pub wrong: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DuplexStep {
     /// The fronts are printed; the stack goes back in the tray.
     Reload,
@@ -166,7 +167,7 @@ pub enum DuplexStep {
     CheckAnswer,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuplexCard {
     pub step: DuplexStep,
     pub text: String,
@@ -174,7 +175,7 @@ pub struct DuplexCard {
 }
 
 /// A line of the Jobs tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobRecord {
     pub id: String,
     pub name: String,
@@ -186,7 +187,7 @@ pub struct JobRecord {
 }
 
 /// A document in the job: the file's path and its pages as the loader read them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     pub id: u64,
     pub path: String,
@@ -196,7 +197,8 @@ pub struct Document {
 }
 
 /// What a pass prints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum JobKind {
     Documents,
     TestPage,
@@ -209,20 +211,23 @@ pub enum JobKind {
 }
 
 /// A job as the platform prints it: the plan decides the sides, the kind says where they come from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SheetJob {
     pub id: String,
     pub name: String,
     pub kind: JobKind,
     pub printer: PrinterInfo,
     pub capabilities: Option<Capabilities>,
+    #[serde(with = "lazyprint_settings::whole")]
     pub settings: PrintSettings,
+    /// Not sent across the FFI; the platform plans again.
+    #[serde(skip, default = "no_plan")]
     pub plan: JobPlan,
     pub documents: Vec<Document>,
 }
 
 /// How a job is going, as its printer tells it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobStatus {
     pub state: JobState,
     pub sides_done: usize,
@@ -243,7 +248,8 @@ impl JobStatus {
 }
 
 /// What goes wrong when printing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum PrintError {
     BadResponse,
     Unreachable { name: String, reason: String },
@@ -282,7 +288,8 @@ impl PrintError {
 }
 
 /// Why a pass did not finish.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum PassError {
     Print(PrintError),
     /// A condition the user can fix ("Out of paper").
@@ -293,8 +300,9 @@ pub enum PassError {
 }
 
 /// How a pass ended.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
+#[serde(tag = "t", content = "c")]
 pub enum PassOutcome {
     Done,
     Canceled,
@@ -302,15 +310,35 @@ pub enum PassOutcome {
 }
 
 /// Why a file did not load.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
 pub enum LoadError {
     Locked,
     Unreadable(String),
 }
 
 /// What the loader made of a file; `relayable` is a text document the core asks to be laid out again on other paper.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Loaded {
     pub document: LoadedDocument,
     pub relayable: bool,
+}
+
+fn no_plan() -> JobPlan {
+    JobPlan {
+        plan: SheetPlan {
+            area: PrintableArea {
+                paper: LayoutSize::default(),
+                margins: LayoutInsets::default(),
+            },
+            sheets: Vec::new(),
+            duplex: false,
+            warnings: Vec::new(),
+            printed_scale: 100,
+        },
+        manual_duplex: false,
+        passes: Vec::new(),
+        copies_in_job: 1,
+        notes: Vec::new(),
+    }
 }
