@@ -228,13 +228,15 @@ public sealed partial class AppViewModel
         {
             await _host.WhenIdleAsync();
             Task[] open;
+            bool answered;
             lock (_asks)
             {
-                _asks.RemoveAll(task => task.IsCompleted);
+                // An answer given since the core was last idle may have started more work, so look again.
+                answered = _asks.RemoveAll(task => task.IsCompleted) > 0;
                 open = [.. _asks];
             }
-            if (open.Length == 0) return;
-            await Task.WhenAll(open);
+            if (open.Length == 0 && !answered) return;
+            if (open.Length > 0) await Task.WhenAll(open);
         }
     }
 }

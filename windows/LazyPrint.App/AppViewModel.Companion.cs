@@ -251,6 +251,8 @@ public sealed partial class AppViewModel
         {
             var files = await TakePhoneBatchAsync(batch);
             int missed = batch.Arrived - files.Count;
+            // Files still being opened finish first, so a new job replaces them too.
+            if (IsAddingFiles && !IsBusy && !IsWaitingForBacks) await SettledAsync();
             if (DocumentsLockedReason is not null)
             {
                 // A job is running: the files are out of the inbox already, and the core adds them when it ends.
