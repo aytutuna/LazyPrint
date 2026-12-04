@@ -407,16 +407,28 @@ impl Core {
         self.replan();
     }
 
-    /// Stops opening the files being opened now; the files are not added. Files queued behind them go on.
+    /// Stops opening the files being opened now, and the batches already waiting behind them; none of those files are
+    /// added. A password being tried is given up quietly and its file is left out. Files added after this load as usual.
     pub fn cancel_load(&mut self) {
         self.revision += 1;
-        let Some(batch) = self.active_batch.take() else {
-            return;
-        };
-        for request in batch.requests {
-            self.loads.remove(&request);
+        self.batches.clear();
+        if let Some(batch) = self.active_batch.take() {
+            for request in batch.requests {
+                self.loads.remove(&request);
+            }
         }
-        self.start_next_batch();
+        let unlocking: Vec<u64> = self
+            .loads
+            .iter()
+            .filter(|(_, purpose)| matches!(purpose, LoadPurpose::Unlock(..)))
+            .map(|(request, _)| *request)
+            .collect();
+        for request in unlocking {
+            if let Some(LoadPurpose::Unlock(path, _)) = self.loads.remove(&request) {
+                self.locked_files.retain(|p| *p != path);
+            }
+        }
+        self.ask_next_password();
     }
 
     // MARK: Backs kept from the last run

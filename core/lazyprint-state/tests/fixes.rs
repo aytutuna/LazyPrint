@@ -667,3 +667,67 @@ fn the_jobs_tab_cancels_a_job_that_waits_for_its_backs() {
     rig.act(|c| c.cancel_job(&id));
     assert!(rig.core.duplex_card().is_none());
 }
+
+#[test]
+fn cancelling_the_load_also_drops_the_batches_waiting_behind_it() {
+    let mut rig = Rig::quiet();
+    rig.world.hold_loads = true;
+    rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
+    rig.add(&[("b.pdf", FileSpec::Pdf(1))]);
+    rig.act(|c| c.cancel_load());
+    assert!(!rig.core.is_adding_files());
+
+    for effect in std::mem::take(&mut rig.world.held_loads) {
+        let event = rig.world.answer_load(&effect);
+        rig.core.handle(event);
+    }
+    rig.settle();
+    assert!(rig.core.documents().is_empty());
+    assert!(rig.world.held_loads.is_empty());
+}
+
+#[test]
+fn files_added_after_a_cancel_load_normally() {
+    let mut rig = Rig::quiet();
+    rig.world.hold_loads = true;
+    rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
+    rig.act(|c| c.cancel_load());
+    let late = std::mem::take(&mut rig.world.held_loads);
+
+    rig.world.hold_loads = false;
+    rig.add(&[("c.pdf", FileSpec::Pdf(1))]);
+    for effect in late {
+        let event = rig.world.answer_load(&effect);
+        rig.core.handle(event);
+    }
+    rig.settle();
+
+    let names: Vec<&str> = rig.core.documents().iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(names, ["c.pdf"]);
+}
+
+#[test]
+fn cancelling_while_a_password_is_tried_leaves_the_file_out_without_a_notice() {
+    let mut rig = Rig::quiet();
+    rig.add(&[("locked.pdf", FileSpec::Locked("secret"))]);
+    assert!(rig.core.password_request().is_some());
+    rig.world.hold_loads = true;
+    rig.act(|c| c.submit_password("secret"));
+    assert_eq!(rig.world.held_loads.len(), 1);
+
+    rig.act(|c| c.cancel_load());
+    for effect in std::mem::take(&mut rig.world.held_loads) {
+        rig.core.handle(Event::FileLoaded {
+            request: match effect {
+                Effect::LoadFile { request, .. } => request,
+                _ => unreachable!(),
+            },
+            result: Err(LoadError::Unreadable("The operation was canceled.".into())),
+        });
+    }
+    rig.settle();
+
+    assert!(rig.core.error().is_none());
+    assert!(rig.core.password_request().is_none());
+    assert!(rig.core.documents().is_empty());
+}
