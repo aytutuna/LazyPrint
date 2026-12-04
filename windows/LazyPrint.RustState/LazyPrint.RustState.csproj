@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The state machine's library and its generated C# bindings, made first by scripts/rust_state_build.sh into RustStateDir. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>LazyPrint.RustState</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8981;CS1591;CS0108;CS0649;CS8618</NoWarn>
+  </PropertyGroup>
+
+  <Target Name="NeedRustState" BeforeTargets="BeforeBuild;BeforeResolveReferences;CoreCompile" Condition="!Exists('$(RustStateDir)/lazyprint_state_ffi.dll') Or !Exists('$(RustStateDir)/lazyprint_state_ffi.cs')">
+    <Error Text="The Rust state machine is not built: $(RustStateDir) has no lazyprint_state_ffi.dll and lazyprint_state_ffi.cs. Run scripts/rust_state_build.sh .scratch/rust-state x64, or pass -p:RustStateDir=&lt;folder&gt;." />
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="$(RustStateDir)/lazyprint_state_ffi.cs" Link="Generated/lazyprint_state_ffi.cs" />
+    <None Include="$(RustStateDir)/lazyprint_state_ffi.dll" CopyToOutputDirectory="PreserveNewest" Link="lazyprint_state_ffi.dll" />
+    <None Include="$(RustStateDir)/RUST-THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Link="RUST-THIRD-PARTY-NOTICES.txt" Condition="Exists('$(RustStateDir)/RUST-THIRD-PARTY-NOTICES.txt')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LazyPrint" />
+    <InternalsVisibleTo Include="LazyPrint.App.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LazyPrint.App", "LazyPrint.
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LazyPrint.App.Tests", "LazyPrint.App.Tests\LazyPrint.App.Tests.csproj", "{B76C4B70-02E0-4EE5-855D-98ED80161E71}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LazyPrint.RustState", "LazyPrint.RustState\LazyPrint.RustState.csproj", "{D4765069-1860-4E1F-928A-B0C14CA68A24}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -69,6 +71,18 @@ Global
 		{B76C4B70-02E0-4EE5-855D-98ED80161E71}.Release|x64.Build.0 = Release|Any CPU
 		{B76C4B70-02E0-4EE5-855D-98ED80161E71}.Release|x86.ActiveCfg = Release|Any CPU
 		{B76C4B70-02E0-4EE5-855D-98ED80161E71}.Release|x86.Build.0 = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|x64.Build.0 = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Debug|x86.Build.0 = Debug|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|x64.ActiveCfg = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|x64.Build.0 = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|x86.ActiveCfg = Release|Any CPU
+		{D4765069-1860-4E1F-928A-B0C14CA68A24}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
