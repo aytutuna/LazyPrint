@@ -1133,6 +1133,22 @@ fn a_printer_that_went_away_plans_again_with_the_one_that_takes_its_place() {
 }
 
 #[test]
+fn a_notice_from_outside_keeps_the_sent_message_only_when_asked() {
+    let mut rig = Rig::printing(1);
+    rig.act(|c| c.print());
+    assert!(rig.core.sent_message().is_some());
+
+    rig.core
+        .notice("Phone sync", "A file could not be read.", true);
+    assert!(rig.core.error().unwrap().is_notice);
+    assert!(rig.core.sent_message().is_some());
+
+    rig.core.notice("Saved as PDF", "a.pdf", false);
+    assert_eq!(rig.core.error().unwrap().title, "Saved as PDF");
+    assert!(rig.core.sent_message().is_none());
+}
+
+#[test]
 fn every_error_shown_counts_even_when_it_is_the_same_as_the_last() {
     let mut rig = Rig::quiet();
     let first = rig.core.errors_shown();

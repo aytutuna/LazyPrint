@@ -506,6 +506,17 @@ impl Core {
         });
     }
 
+    /// A notice in the bar from outside the core. `keep_sent` leaves the success bar showing, for a notice that is not
+    /// about the job.
+    pub fn notice(&mut self, title: &str, message: &str, keep_sent: bool) {
+        self.revision += 1;
+        let sent = self.sent_message.clone();
+        self.show_notice(title, message);
+        if keep_sent {
+            self.sent_message = sent;
+        }
+    }
+
     /// An error bar for a failure that is not about a printer.
     pub fn show_error(&mut self, title: &str, message: &str) {
         self.revision += 1;

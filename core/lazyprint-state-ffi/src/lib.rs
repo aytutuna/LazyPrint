@@ -484,6 +484,16 @@ impl StateCore {
         Ok(())
     }
 
+    pub fn show_notice(
+        &self,
+        title: String,
+        message: String,
+        keep_sent: bool,
+    ) -> Result<(), StateError> {
+        self.core()?.notice(&title, &message, keep_sent);
+        Ok(())
+    }
+
     pub fn dismiss_error(&self) -> Result<(), StateError> {
         self.core()?.dismiss_error();
         Ok(())
