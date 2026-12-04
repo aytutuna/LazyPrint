@@ -16,7 +16,7 @@ lazyprint-settings = { path = "../lazyprint-settings" }
 lazyprint-state = { path = "../lazyprint-state" }
 serde.workspace = true
 serde_json.workspace = true
-uniffi = "=0.32.0"
+uniffi = { version = "=0.32.0", default-features = false }
 
 [dev-dependencies]
 lazyprint-jobs = { path = "../lazyprint-jobs" }

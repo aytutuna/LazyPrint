@@ -31,6 +31,6 @@ for arch in "${archs[@]}"; do
   "$py" -I "$(dirname "$0")/check_pe_imports.py" "$out/$arch/lazyprint_state_ffi.dll"
   # The bindings are the same whichever architecture they were read from.
   (cd "$root/core" && uniffi-bindgen-cs --library "$out/$arch/lazyprint_state_ffi.dll" --out-dir "$out/$arch")
-  cp "$root/THIRD-PARTY-NOTICES.txt" "$out/$arch/RUST-THIRD-PARTY-NOTICES.txt"
+  "$py" -I "$(dirname "$0")/rust_notices.py" "$root/core" "$triple" "$out/$arch/RUST-THIRD-PARTY-NOTICES.txt"
   echo "built $out/$arch"
 done

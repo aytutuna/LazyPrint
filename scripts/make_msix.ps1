@@ -59,7 +59,17 @@ function New-Package([string] $publish, [string] $arch) {
     $header = [IO.File]::ReadAllBytes($state)[0..1023]
     $machine = [BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4)
     if ($machine -ne $expected) { throw "lazyprint_state_ffi.dll in $publish is not built for $arch. Build it for $arch (scripts/rust_state_build.sh) and publish with its -p:RustStateDir." }
-    if (-not (Test-Path (Join-Path $publish 'RUST-THIRD-PARTY-NOTICES.txt'))) { throw "RUST-THIRD-PARTY-NOTICES.txt is missing next to lazyprint_state_ffi.dll in $publish" }
+    $rustNotices = Join-Path $publish 'RUST-THIRD-PARTY-NOTICES.txt'
+    if (-not (Test-Path $rustNotices)) { throw "RUST-THIRD-PARTY-NOTICES.txt is missing next to lazyprint_state_ffi.dll in $publish" }
+    # Made from the lockfile by rust_notices.py: it must hold the licence texts of crates the library surely links, at the locked versions.
+    $notices = [IO.File]::ReadAllText($rustNotices)
+    if ($notices.Length -lt 50KB -or $notices -notmatch 'Mozilla Public License') { throw "$rustNotices does not hold the licence texts of the Rust crates; build it with scripts/rust_state_build.sh" }
+    $lock = [IO.File]::ReadAllText((Join-Path $root 'core\Cargo.lock'))
+    foreach ($crate in 'serde_json', 'sha2', 'uniffi_core') {
+        if ($lock -notmatch ('name = "' + $crate + '"\s+version = "([^"]+)"')) { throw "$crate is not in core/Cargo.lock" }
+        $locked = "$crate $($Matches[1]) ("
+        if (-not $notices.Contains($locked)) { throw "$rustNotices has no licence text for $locked), the version in core/Cargo.lock" }
+    }
     $stage = Join-Path $work "stage-$arch"
     robocopy $publish $stage /E /XF *.pdb /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }

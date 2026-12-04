@@ -1,6 +1,6 @@
 Lazy Print third-party notices
 
-Lazy Print is free, and its source is public to read (the LICENSE file).
+Lazy Print is copyright Alazy Inc., all rights reserved (the LICENSE file).
 This file lists the code from other people that is part of the Windows app,
 where it came from and under what terms.
 
@@ -78,7 +78,9 @@ UniFFI (the uniffi crates, 0.32.0) and uniffi-bindgen-cs
     NordSecurity. Mozilla Public License 2.0 for both. They make the C#
     bindings of the Rust core and the glue inside its library, and are used
     unmodified. Their source is at https://github.com/mozilla/uniffi-rs and
-    https://github.com/NordSecurity/uniffi-bindgen-cs.
+    https://github.com/NordSecurity/uniffi-bindgen-cs. The Rust crates linked
+    into the library, with their licence texts, are in
+    RUST-THIRD-PARTY-NOTICES.txt next to it.
 
 
 2. Licence texts
