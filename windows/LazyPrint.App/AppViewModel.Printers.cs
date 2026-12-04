@@ -5,6 +5,7 @@ using System.IO;
 using System.Windows.Media;
 using LazyPrint.App.Printing;
 using LazyPrint.App.Services;
+using LazyPrint.App.State;
 using LazyPrint.Core;
 
 namespace LazyPrint.App;
@@ -98,32 +99,20 @@ public sealed class PrinterRow : INotifyPropertyChanged
     public override string ToString() => Name;
 }
 
-// The printer list: the spooler's queues merged with the network's, the demo printer last, polled by the window; the
-// capabilities of the printer in use; and what the troubleshooter reads.
+// The printer list: the core merges the spooler's queues with the network's and polls what the printers say; this adds
+// what the core cannot read (the demo printer's ink, a queue's host) and holds what the troubleshooter reads.
 public sealed partial class AppViewModel
 {
-    private IReadOnlyList<SystemPrinter> _queues = [];
-    private IReadOnlyList<IppService> _network = [];
     private IReadOnlyList<PrinterInfo> _printerInfos = [];
-    private readonly Dictionary<string, PrinterCapabilities?> _capabilities = [];
-    private Dictionary<string, PrinterPrefs> _prefs;
-    private bool _printersRead;
-    private bool _refreshing;
-    /// <summary>When each queue's capabilities read last failed, by printer id.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _capabilityFailed = [];
-    private readonly HashSet<string> _capabilitiesLoading = [];
-    private static readonly TimeSpan CapabilityRetry = TimeSpan.FromSeconds(30);
-    internal Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
+    private IReadOnlyList<Supply>? _demoSupplies;
     private bool _lazyScanInstalled;
     private (ServiceStatus Spooler, NetworkStatus Network) _systemState;
-    private PrinterFailure? _lastFailure;
-    /// <summary>What each network printer's address last said, by printer id; a row with no entry has not been asked yet.</summary>
-    private readonly Dictionary<string, AddressCheck> _ippReads = [];
     /// <summary>The marker levels a queue's host answered over IPP, by printer id; null when it did not answer.</summary>
     private readonly Dictionary<string, PrinterCapabilities?> _hostReads = [];
+    private readonly Dictionary<string, (PrinterCapabilities Read, IReadOnlyList<Supply> Supplies)> _hostSupplies = [];
     private static readonly string[] HostPaths = ["ipp/print", "ipp/printer"];
     private static readonly TimeSpan HostTimeout = TimeSpan.FromSeconds(4);
-    private bool _statusReading;
+    private bool _hostsReading;
     private string? _lastLog;
 
     /// <summary>
@@ -152,221 +141,107 @@ public sealed partial class AppViewModel
     /// <summary>
     /// The printer in use: the one chosen, else the system's default printer, else the first printer found. The demo
     /// printer is used only when it is the one chosen, so a machine with no printer has none in use. A chosen printer
-    /// that has gone away is not used.
+    /// that has not been listed yet is waited for, and one that has gone away is not used.
     /// </summary>
-    public PrinterInfo? SelectedPrinter =>
-        _printerInfos.FirstOrDefault(p => p.Id == Settings.PrinterId)
-        ?? _printerInfos.FirstOrDefault(p => p.IsDefault)
-        ?? _printerInfos.FirstOrDefault(p => p.Route != PrinterRoute.Demo);
+    public PrinterInfo? SelectedPrinter => S.SelectedPrinter is { } chosen ? _printerInfos.FirstOrDefault(p => p.Id == chosen.Id) : null;
 
     /// <summary>What the printer in use can do, once read; null until then and for a printer that would not say.</summary>
-    public PrinterCapabilities? SelectedCapabilities =>
-        SelectedPrinter is { } printer && _capabilities.TryGetValue(printer.Id, out var capabilities) ? capabilities : null;
+    public PrinterCapabilities? SelectedCapabilities => S.Capabilities;
 
-    public PrinterPrefs SelectedPrefs =>
-        SelectedPrinter is { } printer && _prefs.TryGetValue(printer.Id, out var prefs) ? prefs : new PrinterPrefs();
+    public PrinterPrefs SelectedPrefs => SelectedPrinter is { } printer ? _host.PrefsOf(printer.Id) : new PrinterPrefs();
 
     /// <summary>A printer other than the demo printer is listed; without one the sidebar offers the troubleshooter.</summary>
     public bool HasRealPrinters => _printerInfos.Any(p => p.Route != PrinterRoute.Demo);
+
+    /// <summary>
+    /// The core's rows with what it cannot read added: the demo printer's ink, and the marker levels a plain queue's host
+    /// answered. A row that did not change stays the same object, so the sidebar sees no change.
+    /// </summary>
+    private bool SyncPrinters(StateSnapshot s)
+    {
+        var rows = s.Printers.Select(WithLocalState).ToList();
+        if (_printerInfos.SequenceEqual(rows)) return false;
+        _printerInfos = rows;
+        var ids = rows.Select(p => p.Id).ToHashSet();
+        foreach (string gone in _hostReads.Keys.Where(id => !ids.Contains(id)).ToList())
+        {
+            _hostReads.Remove(gone);
+            _hostSupplies.Remove(gone);
+        }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            int at = Printers.ToList().FindIndex(row => row.Id == rows[i].Id);
+            if (at < 0)
+            {
+                Printers.Insert(i, new PrinterRow(rows[i]));
+                continue;
+            }
+            if (at != i) Printers.Move(at, i);
+            Printers[i].Update(rows[i]);
+        }
+        for (int i = Printers.Count - 1; i >= rows.Count; i--) Printers.RemoveAt(i);
+        return true;
+    }
+
+    private PrinterInfo WithLocalState(PrinterInfo info)
+    {
+        if (info.Route == PrinterRoute.Demo)
+        {
+            var supplies = Demo.Supplies();
+            if (_demoSupplies is null || !_demoSupplies.SequenceEqual(supplies)) _demoSupplies = supplies;
+            return info with { Supplies = _demoSupplies };
+        }
+        if (info.IppEndpoint is null && _hostReads.TryGetValue(info.Id, out var read) && read is not null)
+        {
+            if (!_hostSupplies.TryGetValue(info.Id, out var kept) || !ReferenceEquals(kept.Read, read))
+                _hostSupplies[info.Id] = kept = (read, PrinterMerge.SuppliesOf(read));
+            return info with { Supplies = kept.Supplies };
+        }
+        return info;
+    }
 
     /// <summary>The queue's name for a printer printed to through the system.</summary>
     private static string QueueName(PrinterInfo printer) => printer.Id["system:".Length..];
 
     /// <summary>
-    /// Reads the spooler's queues again and rebuilds the list when something changed. A spooler that does not answer keeps
-    /// the queues last read. Called when the window opens and every five seconds while it is open.
+    /// Reads the spooler's queues again; the core rebuilds the list when something changed. A spooler that does not answer
+    /// keeps the queues last read. Called when the window opens and every five seconds while it is open.
     /// </summary>
     public async Task RefreshPrintersAsync()
     {
-        if (_refreshing) return;
-        _refreshing = true;
-        try
-        {
-            try
-            {
-                _queues = await Task.Run(_printerSystem.Queues);
-            }
-            catch (Exception e)
-            {
-                Trace.TraceWarning($"Could not read the print queues: {e.Message}");
-            }
-            _printersRead = true;
-            RebuildPrinters();
-            // A printer a queue was just matched to has not been asked yet.
-            if (_printerInfos.Any(p => p.IppEndpoint is not null && !_ippReads.ContainsKey(p.Id) || IsPlainQueue(p) && !_hostReads.ContainsKey(p.Id)))
-            {
-                _ = RefreshNetworkStatusAsync(onlyNew: true);
-            }
-        }
-        finally
-        {
-            _refreshing = false;
-        }
-        // Outside the guard, so a queue that does not answer holds up only its own read.
-        await LoadCapabilitiesAsync();
-        NotifyAll();
+        _host.Act(core => core.RefreshPrinters());
+        await SettledAsync();
+        // A queue that was just matched to a host has not been asked yet.
+        if (_networkPrinters is not null && NotAskedHosts().Count > 0) _ = ReadNewHostsAsync();
         WriteLog();
-    }
-
-    /// <summary>The rows from the queues and the network printers read last, with the demo printer as it is now.</summary>
-    private void RebuildPrinters()
-    {
-        var merged = PrinterMerge.Merge(_queues, _network, demo: true).Select(WithDemoState).Select(WithNetworkState).ToList();
-        if (_printerInfos.SequenceEqual(merged)) return;
-        _printerInfos = merged;
-        var ids = merged.Select(p => p.Id).ToHashSet();
-        foreach (string gone in _capabilities.Keys.Where(id => !ids.Contains(id)).ToList()) _capabilities.Remove(gone);
-        foreach (string gone in _ippReads.Keys.Where(id => !ids.Contains(id)).ToList()) _ippReads.Remove(gone);
-        foreach (string gone in _hostReads.Keys.Where(id => !ids.Contains(id)).ToList()) _hostReads.Remove(gone);
-        for (int i = 0; i < merged.Count; i++)
-        {
-            int at = Printers.ToList().FindIndex(row => row.Id == merged[i].Id);
-            if (at < 0)
-            {
-                Printers.Insert(i, new PrinterRow(merged[i]));
-                continue;
-            }
-            if (at != i) Printers.Move(at, i);
-            Printers[i].Update(merged[i]);
-        }
-        for (int i = Printers.Count - 1; i >= merged.Count; i--) Printers.RemoveAt(i);
-        ChooseSidesAgain();
-    }
-
-    private PrinterInfo WithDemoState(PrinterInfo info) =>
-        info.Route != PrinterRoute.Demo ? info : info with
-        {
-            State = Demo.OutOfPaper ? PrinterState.Stopped : PrinterState.Idle,
-            Problems = Demo.Problem is { } problem ? [problem] : [],
-            Supplies = Demo.Supplies(),
-        };
-
-    /// <summary>
-    /// A printer with a network address as its printer last said (<see cref="PrinterMerge.Refresh"/>); as it is until asked.
-    /// The address that answered is the one jobs go to.
-    /// </summary>
-    private PrinterInfo WithNetworkState(PrinterInfo info)
-    {
-        if (info.IppEndpoint is null && _hostReads.TryGetValue(info.Id, out var host) && host is not null)
-        {
-            return info with { Supplies = PrinterMerge.SuppliesOf(host) };
-        }
-        if (info.IppEndpoint is not { } endpoint || !_ippReads.TryGetValue(info.Id, out var read)) return info;
-        var refreshed = PrinterMerge.Refresh(info, read.Capabilities);
-        return read.Capabilities is null ? refreshed : refreshed with { IppEndpoint = endpoint.Preferring(read.Address) };
     }
 
     /// <summary>The demo printer's switch for two-sided; the tasks that need it see the change at once.</summary>
     public async Task SetDemoDuplexAsync(bool on)
     {
         Demo.Duplex = on;
-        _capabilities.Remove(PrinterMerge.DemoId);
-        await LoadCapabilitiesAsync();
-        NotifyAll();
+        _host.Act(core => core.SetDemoDuplex(on));
+        await SettledAsync();
     }
 
     /// <summary>The demo printer's "Out of paper" toggle: the printer says so in its row and the next job stops.</summary>
     public void SetDemoOutOfPaper(bool on)
     {
         Demo.OutOfPaper = on;
-        RebuildPrinters();
-        NotifyAll();
-    }
-
-    /// <summary>Reads what the printer in use can do, once; the settings that depend on it update when it arrives.</summary>
-    private async Task LoadCapabilitiesAsync()
-    {
-        if (SelectedPrinter is not { } printer || _capabilities.ContainsKey(printer.Id)) return;
-        if (_capabilityFailed.TryGetValue(printer.Id, out var failed) && Now() - failed < CapabilityRetry) return;
-        if (!_capabilitiesLoading.Add(printer.Id)) return;
-        try
-        {
-            await ReadCapabilitiesAsync(printer);
-        }
-        finally
-        {
-            _capabilitiesLoading.Remove(printer.Id);
-        }
-    }
-
-    private async Task ReadCapabilitiesAsync(PrinterInfo printer)
-    {
-        PrinterCapabilities? capabilities = null;
-        switch (printer.Route)
-        {
-            case PrinterRoute.Ipp:
-                // Read with the printer's status, and stored when it answers.
-                return;
-            case PrinterRoute.Demo:
-                capabilities = DemoPrinter.Capabilities(Demo.Duplex);
-                break;
-            case PrinterRoute.System:
-                try
-                {
-                    string queue = QueueName(printer);
-                    capabilities = await Task.Run(() => _printerSystem.Capabilities(queue));
-                }
-                catch (Exception e)
-                {
-                    Trace.TraceWarning($"Could not read what {printer.Name} can do: {e.Message}");
-                }
-                break;
-        }
-        // A failed read is tried again after a while, or when the printer is chosen again.
-        if (capabilities is null && printer.Route == PrinterRoute.System)
-        {
-            _capabilityFailed[printer.Id] = Now();
-            return;
-        }
-        _capabilityFailed.Remove(printer.Id);
-        _capabilities[printer.Id] = capabilities;
-        RelayoutText();
-        ChooseSidesAgain();
+        _host.Act(core => core.SetDemoOutOfPaper(on));
     }
 
     /// <summary>Uses the printer for the next job; the choice is kept in the settings.</summary>
     public async Task SelectPrinterAsync(string id)
     {
-        if (Settings.PrinterId == id) return;
-        Settings.PrinterId = id;
-        if (_prefs.TryGetValue(id, out var prefs))
-        {
-            prefs.ApplyTo(Settings);
-            if (prefs.Sides is not null) _sidesPickedBlind = null;
-        }
-        _statusOverride = null;
-        _capabilityFailed.Remove(id);
-        await LoadCapabilitiesAsync();
-        ChooseSidesAgain();
-        if (SelectedPrinter is { IppEndpoint: not null, Route: not PrinterRoute.Demo } network)
-        {
-            if (!_ippReads.ContainsKey(network.Id)) await ReadStatusAsync([network]);
-            await ReviewCertificateAsync(network);
-        }
-        SettingsEdited();
-    }
-
-    /// <summary>Keeps the paper, sides, color and quality for the printer in use, so choosing it again brings them back. The default that stands in for a chosen printer that is gone is left alone: its own were never applied.</summary>
-    private void RememberForPrinter()
-    {
-        if (SelectedPrinter is not { } printer || Settings.PrinterId is { } chosen && chosen != printer.Id) return;
-        var prefs = PrefsOf(printer);
-        var remembered = prefs.Remembering(Settings);
-        if (remembered == prefs) return;
-        _prefs[printer.Id] = remembered;
-        SettingsStore.SavePrinters(_prefs, _directory);
+        _host.Act(core => core.SelectPrinter(id));
+        await SettledAsync();
     }
 
     // MARK: Network printers
 
     /// <summary>Starts the search for network printers and the checks of the addresses added by hand; the list follows them.</summary>
-    public void StartNetwork()
-    {
-        if (_networkPrinters is not { } network) return;
-        network.Changed += OnNetworkChanged;
-        network.Start();
-        OnNetworkChanged();
-    }
+    public void StartNetwork() => _host.Act(core => core.StartNetwork());
 
     /// <summary>Looks for network printers again (the troubleshooter's Refresh) and asks the listed ones how they are.</summary>
     public void RefreshNetwork()
@@ -375,49 +250,17 @@ public sealed partial class AppViewModel
         _ = RefreshNetworkStatusAsync();
     }
 
-    private void OnNetworkChanged()
-    {
-        if (_networkPrinters is not { } network) return;
-        _network = network.Services;
-        var before = new Dictionary<string, HashSet<PrinterAddress>>();
-        foreach (var info in _printerInfos)
-        {
-            if (info.IppEndpoint is { } known) before.TryAdd(info.Id, known.Addresses.ToHashSet());
-        }
-        RebuildPrinters();
-        // A printer that moved is read at once, not at the next 30 s poll.
-        foreach (var row in _printerInfos)
-        {
-            if (row.IppEndpoint is { } endpoint && before.TryGetValue(row.Id, out var old) && !old.SetEquals(endpoint.Addresses))
-                _ippReads.Remove(row.Id);
-        }
-        NotifyAll();
-        _ = RefreshNetworkStatusAsync(onlyNew: true);
-        WriteLog();
-    }
-
     /// <summary>
     /// Asks the network printers, and the system queues that point at one, for their state, problems and supplies. Called
     /// every 30 s while the window is open; <paramref name="onlyNew"/> asks only the ones not asked yet.
     /// </summary>
     public async Task RefreshNetworkStatusAsync(bool onlyNew = false)
     {
-        if (_networkPrinters is null || _statusReading) return;
-        _statusReading = true;
-        try
-        {
-            var rows = _printerInfos.Where(p => p.IppEndpoint is not null && (!onlyNew || !_ippReads.ContainsKey(p.Id))).ToList();
-            // An answer for addresses the printer no longer has is dropped, and that printer is read again.
-            if (await ReadStatusAsync(rows))
-            {
-                await ReadStatusAsync(_printerInfos.Where(p => p.IppEndpoint is not null && !_ippReads.ContainsKey(p.Id)).ToList());
-            }
-            await ReadHostsAsync(_printerInfos.Where(p => IsPlainQueue(p) && (!onlyNew || !_hostReads.ContainsKey(p.Id))).ToList());
-        }
-        finally
-        {
-            _statusReading = false;
-        }
+        if (_networkPrinters is null) return;
+        _host.Act(core => core.RefreshNetworkStatus(onlyNew));
+        await SettledAsync();
+        await ReadHostsAsync(_printerInfos.Where(p => IsPlainQueue(p) && (!onlyNew || !_hostReads.ContainsKey(p.Id))).ToList());
+        WriteLog();
     }
 
     /// <summary>A system queue with a host in its port, or on a WSD port, and no IPP printer matched to it.</summary>
@@ -425,11 +268,28 @@ public sealed partial class AppViewModel
         printer.Route == PrinterRoute.System && printer.IppEndpoint is null
         && (printer.Address is { Length: > 0 } || PrinterMapping.IsWsdPort(PortOf(printer)));
 
-    private string? PortOf(PrinterInfo printer) => _queues.FirstOrDefault(q => "system:" + q.Name == printer.Id)?.Port;
+    private string? PortOf(PrinterInfo printer) => _host.Queues.FirstOrDefault(q => "system:" + q.Name == printer.Id)?.Port;
+
+    private List<PrinterInfo> NotAskedHosts() => [.. _printerInfos.Where(p => IsPlainQueue(p) && !_hostReads.ContainsKey(p.Id))];
+
+    private async Task ReadNewHostsAsync()
+    {
+        if (_hostsReading) return;
+        _hostsReading = true;
+        try
+        {
+            await ReadHostsAsync(NotAskedHosts());
+        }
+        finally
+        {
+            _hostsReading = false;
+        }
+    }
 
     /// <summary>
     /// Asks the host of a queue on a TCP/IP, WSD or ipp:// port for its marker levels, at the usual IPP paths and, for an
-    /// ipp:// port, the port number it names. A host that does not answer shows no levels, as before.
+    /// ipp:// port, the port number it names. A host that does not answer shows no levels, as before. The core has no
+    /// word for this read, so the answers stay here.
     /// </summary>
     private async Task ReadHostsAsync(IReadOnlyList<PrinterInfo> rows)
     {
@@ -456,67 +316,20 @@ public sealed partial class AppViewModel
             }
             return (printer.Id, Capabilities: (PrinterCapabilities?)null);
         }));
-        foreach (var (id, capabilities) in reads) _hostReads[id] = capabilities;
-        RebuildPrinters();
-        NotifyAll();
-    }
-
-    /// <summary>True when an answer was dropped because the printer's addresses changed while it was read.</summary>
-    private async Task<bool> ReadStatusAsync(IReadOnlyList<PrinterInfo> rows)
-    {
-        if (_networkPrinters is not { } network || rows.Count == 0) return false;
-        var reads = await Task.WhenAll(rows.Select(async printer =>
+        lock (_sync)
         {
-            try
-            {
-                return (printer.Id, Check: await network.ReadAsync(printer.IppEndpoint!, CancellationToken.None));
-            }
-            catch (Exception e)
-            {
-                return (printer.Id, Check: new AddressCheck(printer.IppEndpoint!.Addresses[0], null, null, e.Message));
-            }
-        }));
-        bool dropped = false;
-        foreach (var (id, check) in reads)
-        {
-            var asked = rows.First(p => p.Id == id).IppEndpoint!.Addresses;
-            if (_printerInfos.FirstOrDefault(p => p.Id == id)?.IppEndpoint is not { } now || !now.Addresses.ToHashSet().SetEquals(asked))
-            {
-                dropped = true;
-                continue;
-            }
-            _ippReads[id] = check;
-            if (check.Capabilities is { } capabilities && _printerInfos.FirstOrDefault(p => p.Id == id) is { Route: PrinterRoute.Ipp })
-            {
-                _capabilities[id] = capabilities;
-            }
+            foreach (var (id, capabilities) in reads) _hostReads[id] = capabilities;
+            SyncPrinters(S);
         }
-        RelayoutText();
-        ChooseSidesAgain();
-        RebuildPrinters();
         NotifyAll();
-        WriteLog();
-        return dropped;
-    }
-
-    /// <summary>A refused certificate of the printer is shown to the user, who may trust it; the printer is then asked again.</summary>
-    private async Task ReviewCertificateAsync(PrinterInfo printer)
-    {
-        if (_networkPrinters is not { } network || ConfirmCertificate is not { } confirm) return;
-        if (!_ippReads.TryGetValue(printer.Id, out var read) || read.Certificate is not { CanTrust: true } certificate) return;
-        if (!await confirm(certificate)) return;
-        network.Trust(certificate, certificate.DeviceUuid ?? printer.IppEndpoint?.Uuid, printer.Name);
-        await ReadStatusAsync([printer]);
     }
 
     /// <summary>Lists a printer added by address, and uses it for the next job.</summary>
     public async Task SelectAddedAsync(PrinterAddress address)
     {
-        if (_networkPrinters is { } network) _network = network.Services;
-        RebuildPrinters();
-        NotifyAll();
-        var row = _printerInfos.FirstOrDefault(p => p.IppEndpoint?.Addresses.Contains(address) == true);
-        if (row is not null) await SelectPrinterAsync(row.Id);
+        string json = StateJson.Address(address).ToJsonString();
+        _host.Act(core => core.SelectAdded(json));
+        await SettledAsync();
     }
 
     /// <summary>
@@ -527,8 +340,11 @@ public sealed partial class AppViewModel
     {
         if (_logDirectory is not { } folder) return;
         string report = DiagnosticsText(TroubleshootSnapshot());
-        if (report == _lastLog) return;
-        _lastLog = report;
+        lock (_sync)
+        {
+            if (report == _lastLog) return;
+            _lastLog = report;
+        }
         try
         {
             Directory.CreateDirectory(folder);
@@ -542,7 +358,8 @@ public sealed partial class AppViewModel
 
     /// <summary>The text of printers.txt and of Copy diagnostics: the troubleshooter's checks, then how the list was made.</summary>
     public string DiagnosticsText(PrinterSnapshot snapshot) =>
-        Troubleshooter.Report(snapshot, Troubleshooter.Diagnose(snapshot)) + "\n" + PrinterLog.Report(_queues, _network, _printerInfos, _ippReads);
+        Troubleshooter.Report(snapshot, Troubleshooter.Diagnose(snapshot)) + "\n"
+        + PrinterLog.Report(_host.Queues, _host.Services, _printerInfos, _host.IppReads);
 
     /// <summary>The folder printers.txt goes in.</summary>
     public static string DefaultLogDirectory =>
@@ -560,8 +377,8 @@ public sealed partial class AppViewModel
         Discovery = _networkPrinters?.Discovery ?? DiscoveryStatus.Unknown,
         DiscoveryDetail = _networkPrinters?.DiscoveryDetail,
         ManualHosts = _networkPrinters?.Hosts ?? [],
-        StuckJobs = [.. _queues.Where(q => q.Jobs.Count > 0).Select(q => new StuckJobs("system:" + q.Name, q.Name, q.Jobs.Count, q.Jobs.OldestMinutes, q.Jobs.AnyInError))],
-        LastFailure = _lastFailure,
+        StuckJobs = [.. _host.Queues.Where(q => q.Jobs.Count > 0).Select(q => new StuckJobs("system:" + q.Name, q.Name, q.Jobs.Count, q.Jobs.OldestMinutes, q.Jobs.AnyInError))],
+        LastFailure = _host.LastFailure,
     };
 
     /// <summary>Reads the Print Spooler and the network off the UI thread (the network list can be slow). Only reads.</summary>
@@ -590,7 +407,7 @@ public sealed partial class AppViewModel
         }
         catch (Exception e)
         {
-            ShowFailure("Copy diagnostics", e.Message, null);
+            ShowFailure("Copy diagnostics", e.Message);
             return false;
         }
     }
@@ -605,7 +422,7 @@ public sealed partial class AppViewModel
         }
         catch (Exception e)
         {
-            ShowFailure(Troubleshooter.Label(action, AppPlatform.Windows), e.Message, null);
+            ShowFailure(Troubleshooter.Label(action, AppPlatform.Windows), e.Message);
             return false;
         }
     }
@@ -621,7 +438,7 @@ public sealed partial class AppViewModel
         }
         catch (Exception e)
         {
-            ShowFailure("Clear stuck jobs", e.Message, null);
+            ShowFailure("Clear stuck jobs", e.Message);
             return false;
         }
         await RefreshPrintersAsync();
@@ -639,7 +456,7 @@ public sealed partial class AppViewModel
         }
         catch (Exception e)
         {
-            ShowFailure("Resume printer", e.Message, null);
+            ShowFailure("Resume printer", e.Message);
             return false;
         }
         await RefreshPrintersAsync();
@@ -648,18 +465,4 @@ public sealed partial class AppViewModel
 
     private static string? QueueOfId(string printerId) =>
         printerId.StartsWith("system:", StringComparison.Ordinal) ? printerId["system:".Length..] : null;
-
-    /// <summary>Puts an error in the bar and keeps it for the troubleshooter.</summary>
-    private void ShowFailure(string title, string message, PrinterFailure? failure, bool offerTroubleshooter = false)
-    {
-        ClearMessages();
-        ErrorTitle = failure?.Problem?.Title ?? title;
-        ErrorMessage = message;
-        if (failure is not null)
-        {
-            _lastFailure = failure;
-            ErrorSuggestsTroubleshooter = offerTroubleshooter || failure.Problem is not null;
-        }
-        NotifyAll();
-    }
 }

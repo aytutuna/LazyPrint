@@ -148,18 +148,13 @@ public sealed partial class AppViewModel
 
     /// <summary>
     /// Keeps a problem with the cloud folder for the Phone window and puts it in the main window's bar as a notice, so
-    /// it is seen without that window open. A failure already in the bar is not replaced.
+    /// it is seen without that window open. A failure already in the bar is not replaced, and the success bar stays.
     /// </summary>
     internal void ReportSyncProblem(string message)
     {
         SyncFolderProblem = message;
-        if (ErrorTitle is null || ErrorIsNotice)
-        {
-            string? sent = SentMessage;
-            ShowNotice("Phone sync", message);
-            SentMessage = sent;
-        }
-        NotifyAll();
+        if (ErrorTitle is null || ErrorIsNotice) _host.Act(core => core.ShowNotice("Phone sync", message, true));
+        else NotifyAll();
     }
 
     /// <summary>Chooses the cloud folder phones put files in (null: none); false when that could not be saved.</summary>
@@ -167,11 +162,7 @@ public sealed partial class AppViewModel
     {
         if (_companion is null || !_companion.SetSyncFolder(path)) return false;
         SyncFolderProblem = null;
-        if (ErrorTitle == "Phone sync")
-        {
-            ClearMessages();
-            NotifyAll();
-        }
+        if (ErrorTitle == "Phone sync") DismissError();
         CompanionChanged?.Invoke();
         return true;
     }
@@ -248,7 +239,7 @@ public sealed partial class AppViewModel
 
     /// <summary>
     /// Takes the batch the bar offers into the job, or into a new job when <paramref name="startNew"/> (the documents and
-    /// the page range are cleared first, once at least one file has opened: when none does, the job stays as it was). A file
+    /// the page range are cleared once at least one file has opened: when none does, the job stays as it was). A file
     /// that cannot be read is reported and the others still go in. While a job runs the files are queued, not added to a new job. False when nothing was added.
     /// </summary>
     public async Task<bool> UsePhoneBatchAsync(bool startNew)
@@ -262,49 +253,31 @@ public sealed partial class AppViewModel
             int missed = batch.Arrived - files.Count;
             if (DocumentsLockedReason is not null)
             {
-                // A job is running: the files are out of the inbox already, and go in when it ends.
-                if (files.Count > 0) QueueFiles(files);
+                // A job is running: the files are out of the inbox already, and the core adds them when it ends.
+                if (files.Count > 0) await AddFilesAsync(files);
                 if (missed > 0) ReportMissed(batch, missed);
                 return files.Count > 0;
             }
-            bool added = false, settled = false;
-            await InAddingTurnAsync(async token =>
+            var before = S.Documents.Select(d => d.Id).ToHashSet();
+            uint errors = _host.Act(core => core.ErrorsShown());
+            await AddFilesAsync(files);
+            bool added = S.Documents.Any(d => !before.Contains(d.Id));
+            bool reported = _host.Act(core => core.ErrorDetailSince(errors)) is not null;
+            if (!added)
             {
-                if (DocumentsLockedReason is not null)
-                {
-                    settled = true;
-                    if (files.Count > 0) QueueFiles(files);
-                    if (missed > 0) ReportMissed(batch, missed);
-                    return;
-                }
-                var (opened, failed) = await OpenFilesAsync(files, token);
-                settled = true;
-                if (opened.Count == 0)
-                {
-                    if (failed.Count > 0) ReportNotAdded(failed);
-                    else ReportMissed(batch, missed);
-                    return;
-                }
-                if (startNew)
-                {
-                    foreach (var old in Documents) DropTaken(old);
-                    Documents.Clear();
-                    PageRangeText = "";
-                }
-                foreach (var document in opened) Documents.Add(document);
-                RelayoutText();
-                RememberOpened(opened);
-                if (failed.Count > 0) ReportNotAdded(failed);
-                else if (missed > 0) ReportMissed(batch, missed);
-                added = true;
-            });
-            if (!settled && files.Count > 0)
-            {
+                if (reported) return false;
+                if (files.Count == 0) ReportMissed(batch, missed);
                 // Stopped while opening: the files are out of the inbox already, so say where they are.
-                ShowNotice("Not added", $"The files from your phone were not added. They are in {Path.GetDirectoryName(files[0])}, and are deleted when Lazy Print next starts.");
+                else ShowNotice("Not added", $"The files from your phone were not added. They are in {Path.GetDirectoryName(files[0])}, and are deleted when Lazy Print next starts.");
+                return false;
             }
-            if (!added) return false;
-            NotifyAll();
+            if (startNew)
+            {
+                var old = S.Documents.Select((d, i) => (d.Id, i)).Where(d => before.Contains(d.Id)).Select(d => (uint)d.i).Reverse().ToList();
+                foreach (uint at in old) _host.Act(core => core.Remove(at));
+                SetPageRange("");
+            }
+            if (!reported && missed > 0) ReportMissed(batch, missed);
             return true;
         }
         finally
@@ -337,7 +310,7 @@ public sealed partial class AppViewModel
 
     private void ReportMissed(PhoneBatch batch, int missed)
     {
-        ShowFailure("Not added", $"{missed} of the {batch.Arrived} files from {(batch.From.Length > 0 ? batch.From : "your phone")} could not be moved.", null);
+        ShowFailure("Not added", $"{missed} of the {batch.Arrived} files from {(batch.From.Length > 0 ? batch.From : "your phone")} could not be moved.");
     }
 
     /// <summary>On app exit: the phone link stops listening and withdraws its advertisement.</summary>

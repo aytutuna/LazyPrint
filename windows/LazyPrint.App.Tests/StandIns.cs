@@ -175,7 +175,11 @@ internal sealed class Rig : IDisposable
     public AppViewModel Open()
     {
         Model = new AppViewModel(Spooler, Loader, Sheets, Diagnostics, Directory, network: Network, logDirectory: LogDirectory);
-        if (_demo) Model.Settings.PrinterId = PrinterMerge.DemoId;
+        if (_demo)
+        {
+            Model.Settings.PrinterId = PrinterMerge.DemoId;
+            Model.SettingsEdited();
+        }
         return Model;
     }
 

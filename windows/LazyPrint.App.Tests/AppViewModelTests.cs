@@ -59,12 +59,14 @@ public sealed class AppViewModelTests
         using var rig = new Rig();
         await rig.Model.RefreshPrintersAsync();
         rig.Model.Settings.PaperId = "letter";
+        rig.Model.SettingsEdited();
         await rig.Model.AddFilesAsync(["a.txt", "b.pdf"]);
         var letter = PaperSizes.PointsOf("letter")!.Value;
         Assert.Equal(letter, rig.Model.Documents[0].Pages[0]);
 
         rig.Model.Settings.PaperId = "a5";
         rig.Model.SettingsEdited();
+        await rig.Model.SettledAsync();
 
         var a5 = PaperSizes.PointsOf("a5")!.Value;
         Assert.Equal(a5, Assert.Single(rig.Model.Documents[0].Pages));
@@ -175,21 +177,15 @@ public sealed class AppViewModelTests
     }
 
     [Fact]
-    public async Task AFailedCapabilitiesReadIsTriedAgainAfterHalfAMinute()
+    public async Task AFailedCapabilitiesReadIsTriedAgainAtTheNextRefresh()
     {
         using var rig = new Rig();
-        var now = DateTimeOffset.UtcNow;
-        rig.Model.Now = () => now;
         rig.Spooler.Queue.Add(Rig.Queue("HP LaserJet", isDefault: true));
         rig.Spooler.Capable["HP LaserJet"] = Rig.Duplex();
         rig.Spooler.CapabilityFailures = 1;
         await rig.Model.RefreshPrintersAsync();
         Assert.Null(rig.Model.SelectedCapabilities);
 
-        await rig.Model.RefreshPrintersAsync();
-        Assert.Null(rig.Model.SelectedCapabilities);
-
-        now += TimeSpan.FromSeconds(31);
         await rig.Model.RefreshPrintersAsync();
 
         Assert.Contains("two-sided-long-edge", rig.Model.SelectedCapabilities!.SidesSupported);
@@ -202,6 +198,7 @@ public sealed class AppViewModelTests
     {
         using var rig = new Rig();
         rig.Model.Settings.Copies = 3;
+        rig.Model.SettingsEdited();
         await rig.Model.StartTaskAsync(PrintTask.Booklet);
 
         var s = rig.Model.Settings;
@@ -244,6 +241,7 @@ public sealed class AppViewModelTests
 
         await rig.Model.SelectPrinterAsync("demo");
         rig.Model.Settings.Sides = Sides.OneSided;
+        rig.Model.SettingsEdited();
         await rig.Model.StartTaskAsync(PrintTask.Document);
         // The demo printer prints both sides too.
         Assert.Equal(Sides.LongEdge, rig.Model.Settings.Sides);
@@ -760,7 +758,7 @@ public sealed class AppViewModelTests
     {
         using var rig = new Rig(demo: true);
         rig.Model.ClearTask();
-        Assert.Equal("Looking for printers…", rig.Model.StatusMessage);
+        Assert.Equal("Looking for your printer…", rig.Model.StatusMessage);
 
         await rig.Model.RefreshPrintersAsync();
         Assert.Equal("Demo Printer", rig.Model.StatusMessage);

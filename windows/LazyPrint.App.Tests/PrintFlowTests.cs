@@ -19,6 +19,7 @@ public sealed class PrintFlowTests
         await rig.Model.SetDemoDuplexAsync(false);
         rig.Model.Settings.PaperId = "letter";
         rig.Model.Settings.Sides = Sides.LongEdge;
+        rig.Model.SettingsEdited();
         await rig.Model.AddFilesAsync(["a.pdf"]);
         return rig;
     }
@@ -185,6 +186,7 @@ public sealed class PrintFlowTests
         await rig.Model.AddFilesAsync(["a.pdf"]);
         Assert.True(rig.Model.CanPrint);
         rig.Model.Settings.PageSelection = PageSelection.Even;
+        rig.Model.SettingsEdited();
 
         Assert.Equal("No pages to print", rig.Model.PrintDisabledReason);
     }
@@ -252,7 +254,7 @@ public sealed class PrintFlowTests
         Assert.Single(rig.Model.Documents);
 
         rig.Model.CancelManualDuplex();
-        await Task.Yield();
+        await rig.Model.SettledAsync();
         Assert.Equal(["a.pdf", "b.pdf"], rig.Model.Documents.Select(document => document.Name));
     }
 
@@ -415,6 +417,7 @@ public sealed class PrintFlowTests
             Demo = new DemoPrinterState { Root = Root };
             Model = new AppViewModel(_rig.Spooler, _rig.Loader, new DemoPrinter(new SolidPages(), Demo), _rig.Diagnostics, _rig.Directory, Demo);
             Model.Settings.PrinterId = PrinterMerge.DemoId;
+            Model.SettingsEdited();
         }
 
         public void Dispose()
@@ -496,6 +499,7 @@ public sealed class PrintFlowTests
         await rig.Model.StartTaskAsync(PrintTask.Photos);
         rig.Model.Settings.PaperId = "letter";
         rig.Model.Settings.PhotoSizeId = "4x6";
+        rig.Model.SettingsEdited();
         await rig.Model.AddFilesAsync(["a.png"]);
         await rig.Model.PrintAsync();
 
@@ -512,6 +516,7 @@ public sealed class PrintFlowTests
         await rig.Model.RefreshPrintersAsync();
         await rig.Model.StartTaskAsync(PrintTask.PhotoSheet);
         rig.Model.Settings.PaperId = "letter";
+        rig.Model.SettingsEdited();
         await rig.Model.AddFilesAsync(["a.png", "b.png", "c.png", "d.png"]);
         await rig.Model.PrintAsync();
 
@@ -525,6 +530,7 @@ public sealed class PrintFlowTests
     {
         using var rig = await ManualRig();
         rig.Model.Settings.Copies = 2;
+        rig.Model.SettingsEdited();
         await rig.Model.PrintAsync();
 
         Assert.Equal(DuplexStep.Reload, rig.Model.ManualStep);

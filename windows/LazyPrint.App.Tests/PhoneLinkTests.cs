@@ -178,6 +178,7 @@ public sealed class PhoneLinkTests : IDisposable
     public async Task ATakenFileStaysWhilePrintAgainNeedsItAfterTheDocumentWasTurnedAndRemoved()
     {
         _rig.Model.Settings.PrinterId = PrinterMerge.DemoId;
+        _rig.Model.SettingsEdited();
         await _rig.Model.RefreshPrintersAsync();
         await Send("batch-0001", 0, 1, "a.jpg");
         Assert.True(await _rig.Model.UsePhoneBatchAsync(startNew: false));
@@ -199,6 +200,7 @@ public sealed class PhoneLinkTests : IDisposable
         _rig.Model.ClearTask();
         _rig.Model.Settings.PagesPerSheet = 2;
         _rig.Model.Settings.Sides = Sides.LongEdge;
+        _rig.Model.SettingsEdited();
         await Send("batch-0001", 0, 1, "a.pdf");
 
         Assert.True(await _rig.Model.UsePhoneBatchAsync(startNew: false));
@@ -325,6 +327,7 @@ public sealed class PhoneLinkTests : IDisposable
     public async Task ABatchWaitsForFilesBeingAddedAndHoldsPrintMeanwhile()
     {
         _rig.Model.Settings.PrinterId = PrinterMerge.DemoId;
+        _rig.Model.SettingsEdited();
         await _rig.Model.RefreshPrintersAsync();
         await _rig.Model.AddFilesAsync(["first.pdf"]);
         await Send("batch-0001", 0, 1, "a.pdf");
@@ -353,6 +356,7 @@ public sealed class PhoneLinkTests : IDisposable
         var printing = new TaskCompletionSource();
         _rig.Sheets.While = (_, _, _) => printing.Task;
         _rig.Model.Settings.PrinterId = PrinterMerge.DemoId;
+        _rig.Model.SettingsEdited();
         await _rig.Model.RefreshPrintersAsync();
         await _rig.Model.AddFilesAsync([@"C:\Docs\first.pdf"]);
         var job = _rig.Model.PrintAsync();

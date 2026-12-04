@@ -227,8 +227,9 @@ public sealed class NetworkListTests
 
         await rig.Model.SelectPrinterAsync("ipp:" + Uuid);
 
-        Assert.Same(certificate, Assert.Single(asked));
-        Assert.Same(certificate, Assert.Single(rig.Network.Trusted));
+        // The question comes back through the core as data, so it is an equal exception, not the same object.
+        Assert.Equal(certificate.Message, Assert.Single(asked).Message);
+        Assert.Equal(certificate.Message, Assert.Single(rig.Network.Trusted).Message);
         Assert.NotNull(rig.Model.SelectedCapabilities);
     }
 

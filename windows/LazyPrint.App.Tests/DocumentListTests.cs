@@ -37,10 +37,12 @@ public sealed class DocumentListTests
         await adding;
         await waiting;
 
+        // Files that were queued behind the canceled load are not part of it and still go in.
+        await rig.Model.SettledAsync();
         Assert.False(rig.Model.IsAddingFiles);
-        Assert.Empty(rig.Model.Documents);
+        Assert.Equal(["b.pdf"], Names(rig));
         await rig.Model.AddFilesAsync(["c.pdf"]);
-        Assert.Equal(["c.pdf"], Names(rig));
+        Assert.Equal(["b.pdf", "c.pdf"], Names(rig));
     }
 
     [Fact]
@@ -169,6 +171,7 @@ public sealed class DocumentListTests
         using var rig = new Rig();
         var model = new AppViewModel(rig.Spooler, new DocumentLoader(), rig.Sheets, rig.Diagnostics, rig.Directory);
         model.Settings.PaperId = "letter";
+        model.SettingsEdited();
 
         await model.AddFilesAsync([DocumentFixtures.PathOf("mixed.pdf"), DocumentFixtures.PathOf("halves-300dpi.png")]);
 
@@ -190,6 +193,7 @@ public sealed class DocumentListTests
         Assert.Equal("Add files to save", model.SavePdfDisabledReason);
         model.Settings.PaperId = "letter";
         model.Settings.Copies = 3;
+        model.SettingsEdited();
         await model.AddFilesAsync([DocumentFixtures.PathOf("mixed.pdf"), DocumentFixtures.PathOf("halves-300dpi.png")]);
 
         Assert.Null(model.SavePdfDisabledReason);
@@ -208,6 +212,7 @@ public sealed class DocumentListTests
         var model = new AppViewModel(rig.Spooler, new DocumentLoader(), rig.Sheets, rig.Diagnostics, rig.Directory);
         await model.StartTaskAsync(PrintTask.Booklet);
         model.Settings.PaperId = "letter";
+        model.SettingsEdited();
         await model.AddFilesAsync([DocumentFixtures.PathOf("mixed.pdf")]);
 
         var job = model.SaveJob()!;
@@ -229,8 +234,8 @@ public sealed class DocumentListTests
         await model.AddFilesAsync([DocumentFixtures.PathOf("locked.pdf"), DocumentFixtures.PathOf("red-letter.pdf")]);
 
         Assert.Equal(["red-letter.pdf"], model.Documents.Select(d => d.Name));
-        Assert.Equal("Not added", model.ErrorTitle);
-        Assert.Equal("locked.pdf: " + DocumentText.LockedPdf, model.ErrorMessage);
+        Assert.Equal("Left out", model.ErrorTitle);
+        Assert.Equal("locked.pdf is locked, so it was left out.", model.ErrorMessage);
     }
 
     [Fact]
@@ -241,9 +246,11 @@ public sealed class DocumentListTests
         await model.StartTaskAsync(PrintTask.Photos);
         model.Settings.PhotoSizeId = "4x6";
         model.Settings.PaperId = "letter";
+        model.SettingsEdited();
         await model.AddFilesAsync([DocumentFixtures.PathOf("halves-300dpi.png")]);
         var marked = model.Plan()!.Plan.Sheets[0].Front.CutCells;
         model.Settings.CutMarks = false;
+        model.SettingsEdited();
 
         Assert.NotEmpty(marked);
         Assert.Empty(model.Plan()!.Plan.Sheets[0].Front.CutCells);

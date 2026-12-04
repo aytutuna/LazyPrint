@@ -1,5 +1,4 @@
 using System.IO;
-using System.Runtime.CompilerServices;
 using LazyPrint.App.Services;
 using LazyPrint.Core;
 
@@ -11,8 +10,9 @@ public sealed partial class AppViewModel
     private RecentFiles? _recentFiles;
     private RecentFiles Recent => _recentFiles ??= new RecentFiles(_directory);
 
-    /// <summary>Where each open document was read from; documents taken from the phone inbox have none.</summary>
-    private readonly ConditionalWeakTable<LoadedDocument, string> _sourcePaths = new();
+    /// <summary>Where an open document was read from; documents taken from the phone inbox have none.</summary>
+    private string? SourcePathOf(LoadedDocument document) =>
+        S.Documents.FirstOrDefault(d => ReferenceEquals(d.Loaded, document)) is { } found && !_takenOpen.Contains(found.Path) ? found.Path : null;
 
     private bool _lazyPdfInstalled;
 
@@ -29,14 +29,6 @@ public sealed partial class AppViewModel
         return found;
     }
 
-    private void RememberOpened(IEnumerable<LoadedDocument> opened)
-    {
-        foreach (var document in opened)
-        {
-            if (_sourcePaths.TryGetValue(document, out string? path)) Recent.Add(path);
-        }
-    }
-
     public void ClearRecent()
     {
         Recent.Clear();
@@ -48,18 +40,18 @@ public sealed partial class AppViewModel
 
     /// <summary>A PDF read from a file of its own can be edited in Lazy PDF, when that is installed.</summary>
     public bool CanEditInLazyPdf(LoadedDocument document) =>
-        _lazyPdfInstalled && document.Kind is DocumentKind.Pdf && _sourcePaths.TryGetValue(document, out _);
+        _lazyPdfInstalled && document.Kind is DocumentKind.Pdf && SourcePathOf(document) is not null;
 
     public void EditInLazyPdf(LoadedDocument document)
     {
-        if (!_sourcePaths.TryGetValue(document, out string? path)) return;
+        if (SourcePathOf(document) is not { } path) return;
         try
         {
             _system.OpenInLazyPdf(path);
         }
         catch (Exception e)
         {
-            ShowFailure("Lazy PDF did not open", e.Message, null);
+            ShowFailure("Lazy PDF did not open", e.Message);
         }
     }
 }
