@@ -653,15 +653,6 @@ fn a_saved_job_has_one_copy_and_no_printer_to_wait_for() {
 }
 
 #[test]
-fn a_saved_two_sided_job_keeps_fronts_and_backs_in_one_pass() {
-    let mut rig = Rig::manual();
-    let job = rig.core.current_sheet_job().expect("a plan is made");
-    assert!(!job.plan.manual_duplex);
-    assert_eq!(job.plan.passes.len(), 1);
-    assert_eq!(job.plan.passes[0].sides.len(), 4);
-}
-
-#[test]
 fn a_bad_page_range_saves_nothing() {
     let mut rig = Rig::printing(3);
     rig.act(|c| c.set_page_range("1-x"));

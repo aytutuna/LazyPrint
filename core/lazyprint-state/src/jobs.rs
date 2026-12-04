@@ -816,8 +816,7 @@ impl Core {
     }
 
     /// The job the plan stands for as it is now, for saving as a PDF instead of printing. It is made for the printer
-    /// in use, or a stand-in file printer when none is, with one copy, and is not recorded in the Jobs tab. A two-sided
-    /// job stays as fronts and backs in one pass, since the file is printed elsewhere. None when the page range is wrong.
+    /// in use, or a stand-in file printer when none is, with one copy, and is not recorded in the Jobs tab. None when the page range is wrong.
     pub fn current_sheet_job(&mut self) -> Option<SheetJob> {
         self.revision += 1;
         self.job_plan.as_ref()?;
@@ -844,21 +843,7 @@ impl Core {
             documents: self.documents.clone(),
         };
         let id = self.new_job_id();
-        let mut job = self.sheet_job(&inputs, &id);
-        if job.plan.manual_duplex {
-            let mut all = DuplexPass {
-                sides: Vec::new(),
-                marked: Vec::new(),
-            };
-            for pass in std::mem::take(&mut job.plan.passes) {
-                let offset = all.sides.len();
-                all.marked.extend(pass.marked.iter().map(|i| i + offset));
-                all.sides.extend(pass.sides);
-            }
-            job.plan.passes = vec![all];
-            job.plan.manual_duplex = false;
-        }
-        Some(job)
+        Some(self.sheet_job(&inputs, &id))
     }
 
     // MARK: Two-sided by hand
