@@ -11,6 +11,8 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # UniFFI, which makes the C# bindings, is MPL-2.0: file-level, so unmodified use only needs its notice and source link
+    "MPL-2.0",
 ]
 # The first licence of an OR expression that is on the list is the one taken; GPL, LGPL and AGPL are never on it.
 confidence-threshold = 0.93

@@ -73,6 +73,13 @@ PDFium 160.0.8179 (pdfium.dll, x64 and arm64)
     "Portions of this software are copyright (c) The FreeType Project
     (www.freetype.org). All rights reserved."
 
+UniFFI (the uniffi crates, 0.32.0) and uniffi-bindgen-cs
+    By Mozilla and the contributors, and for uniffi-bindgen-cs by
+    NordSecurity. Mozilla Public License 2.0 for both. They make the C#
+    bindings of the Rust core and the glue inside its library, and are used
+    unmodified. Their source is at https://github.com/mozilla/uniffi-rs and
+    https://github.com/NordSecurity/uniffi-bindgen-cs.
+
 
 2. Licence texts
 

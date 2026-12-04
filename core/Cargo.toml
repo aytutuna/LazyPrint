@@ -9,6 +9,7 @@ members = [
     "lazyprint-settings",
     "lazyprint-sheet",
     "lazyprint-state",
+    "lazyprint-state-ffi",
     "testdata-check",
 ]
 
