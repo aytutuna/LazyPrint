@@ -186,6 +186,14 @@ fn settings_go_in_as_the_settings_file_and_come_out_in_the_snapshot() {
     assert_eq!(settings["sides"], "longEdge");
     assert_eq!(settings["scale"], 80);
     assert_eq!(settings["copies"], 1);
+    core.set_settings(
+        r#"{"copies": 3, "pageSelection": "odd", "reverseOrder": true, "scale": 80}"#.into(),
+    )
+    .unwrap();
+    let settings = snapshot(&core)["settings"].clone();
+    assert_eq!(settings["copies"], 3);
+    assert_eq!(settings["pageSelection"], "odd");
+    assert_eq!(settings["reverseOrder"], true);
     let Err(StateError::Invalid { .. }) = core.set_settings("[1]".into()) else {
         panic!("refused");
     };

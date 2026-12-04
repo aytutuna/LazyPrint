@@ -33,7 +33,7 @@
 //! leaves out `job_plan` for the same reason.
 
 use lazyprint_layout::DuplexCheckAnswer;
-use lazyprint_settings::{PrintSettings, PrintTask, find_preset};
+use lazyprint_settings::{PrintTask, find_preset};
 use lazyprint_state::{Core, Event, Startup};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -264,9 +264,11 @@ impl StateCore {
 
     // MARK: Settings and presets
 
-    /// `settings_json` is a PrintSettings in the settings file's format.
+    /// `settings_json` is a PrintSettings in the settings file's format; `copies`, `pageSelection` and `reverseOrder`
+    /// are read too when they are there.
     pub fn set_settings(&self, settings_json: String) -> Result<(), StateError> {
-        let settings = PrintSettings::from_json(&settings_json).map_err(invalid)?;
+        let value: serde_json::Value = from_json(&settings_json)?;
+        let settings = lazyprint_settings::whole::deserialize(value).map_err(invalid)?;
         self.core()?.set_settings(settings);
         Ok(())
     }
