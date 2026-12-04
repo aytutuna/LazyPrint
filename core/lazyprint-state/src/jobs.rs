@@ -217,6 +217,7 @@ fn items_job(id: String, item: &ItemsJob) -> SheetJob {
         capabilities: item.capabilities.clone(),
         settings: item.settings.clone(),
         plan,
+        range: None,
         documents: Vec::new(),
     }
 }
@@ -363,6 +364,7 @@ impl Core {
             capabilities: caps,
             settings: inputs.settings.clone(),
             plan,
+            range: inputs.range.clone(),
             documents: inputs.documents.clone(),
         }
     }

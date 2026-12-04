@@ -223,6 +223,10 @@ pub struct SheetJob {
     /// Not sent across the FFI; the platform plans again.
     #[serde(skip, default = "no_plan")]
     pub plan: JobPlan,
+    /// The pages the plan was made for (0-based, counted along all documents); none is every page. The platform needs
+    /// it to plan again.
+    #[serde(default)]
+    pub range: Option<Vec<usize>>,
     pub documents: Vec<Document>,
 }
 

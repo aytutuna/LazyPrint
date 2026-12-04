@@ -195,6 +195,7 @@ fn a_sent_pass_carries_the_job_without_its_plan() {
     assert_eq!(job["settings"]["reverseOrder"], false);
     assert_eq!(job["settings"]["sides"], "oneSided");
     assert_eq!(job["documents"][0]["path"], "a.pdf");
+    assert!(job["range"].is_null());
     println!("{json}");
 
     let Effect::SendPass { job, .. } = serde_json::from_value::<Effect>(json).unwrap() else {
