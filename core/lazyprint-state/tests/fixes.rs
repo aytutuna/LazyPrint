@@ -702,7 +702,12 @@ fn files_added_after_a_cancel_load_normally() {
     }
     rig.settle();
 
-    let names: Vec<&str> = rig.core.documents().iter().map(|d| d.path.as_str()).collect();
+    let names: Vec<&str> = rig
+        .core
+        .documents()
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
     assert_eq!(names, ["c.pdf"]);
 }
 
