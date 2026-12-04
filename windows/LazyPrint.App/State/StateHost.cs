@@ -1,0 +1,426 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LazyPrint.App.Printing;
+using LazyPrint.App.Services;
+using LazyPrint.Core;
+using uniffi.lazyprint_state_ffi;
+
+namespace LazyPrint.App.State;
+
+/// <summary>
+/// The platform's side of the Rust state machine: owns the core, performs the effects it asks for with the app's own
+/// services and feeds the answers back.
+///
+/// Threading. Every call into the core (actions, handle, take_effects, snapshot) happens on the view model's thread: the
+/// <see cref="SynchronizationContext"/> the host was given, or, with none (the tests), a serial executor of its own that
+/// runs one piece of work at a time. Effects never run inside a core call. After each action or event the host takes the
+/// effects, and any work they ask for runs on the thread pool; its result is posted back to the view model's thread as an
+/// event, so handle is never called from inside another core call or from a worker thread. Every read effect (queues,
+/// capabilities, network, file, relay) is answered, with its failure event when the platform call throws or is cancelled.
+/// Calls are also serialized by one lock, because a test's own thread is not the executor's.
+/// </summary>
+internal sealed partial class StateHost : IDisposable
+{
+    private static readonly TimeSpan DefaultSaveDelay = TimeSpan.FromMilliseconds(400);
+
+    private readonly StateCore _core;
+    private readonly IPrinterSystem _printers;
+    private readonly IDocumentLoader _loader;
+    private readonly ISheetPrinter _sheets;
+    private readonly ISystemDiagnostics _system;
+    private readonly INetworkPrinters? _network;
+    private readonly string _directory;
+    private readonly SynchronizationContext? _context;
+    private readonly TimeSpan _saveDelay;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly object _gate = new();
+
+    private Dictionary<string, PrinterPrefs> _prefs;
+    private StateSnapshot _snapshot = null!;
+    private int _inFlight;
+    private int _loads;
+    private TaskCompletionSource? _idle;
+    private bool _disposed;
+
+    // The serial executor used when there is no context to post to.
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _posted = new();
+    private int _draining;
+
+    /// <param name="context">The view model's context (the dispatcher's); none runs the host's own serial executor.</param>
+    /// <param name="settingsDirectory">Where settings.json, printers.json, presets.json and pending-backs.json are kept.</param>
+    /// <param name="demo">The demo printer's switches; the core's answers for it are copied here before a pass is sent.</param>
+    /// <param name="network">Printers on the network; without it only the spooler's queues are listed.</param>
+    /// <param name="saveDelay">How long settings edits have to pause before settings.json is written.</param>
+    public StateHost(IPrinterSystem printers, IDocumentLoader loader, ISheetPrinter sheets, ISystemDiagnostics system,
+                     string settingsDirectory, SynchronizationContext? context, DemoPrinterState? demo = null,
+                     INetworkPrinters? network = null, TimeSpan? saveDelay = null)
+    {
+        _printers = printers;
+        _loader = loader;
+        _sheets = sheets;
+        _system = system;
+        _network = network;
+        _directory = settingsDirectory;
+        _context = context;
+        _saveDelay = saveDelay ?? DefaultSaveDelay;
+        Demo = demo ?? new DemoPrinterState();
+
+        _prefs = SettingsStore.LoadPrinters(_directory);
+        var startup = new JsonObject
+        {
+            ["platform"] = "Windows",
+            ["region"] = RegionInfo.CurrentRegion.TwoLetterISORegionName,
+            ["settings_json"] = SettingsStore.Load(_directory) is { } saved ? StateJson.FileText(saved) : null,
+            ["printers_json"] = StateJson.FileText(_prefs),
+            ["presets_json"] = StateJson.FileText(SettingsStore.LoadPresets(_directory)),
+            ["pending_backs_json"] = SettingsStore.LoadPendingBacks(_directory),
+            ["lazy_scan_installed"] = system.LazyScanInstalled(),
+        };
+        _core = new StateCore(startup.ToJsonString());
+        lock (_gate) Pump();
+    }
+
+    /// <summary>The demo printer's state, shared with the demo printer that prints.</summary>
+    public DemoPrinterState Demo { get; }
+
+    /// <summary>Raised on the view model's thread after every action and every event the core handled; read <see cref="Snapshot"/>.</summary>
+    public event Action? Changed;
+
+    public StateSnapshot Snapshot => _snapshot;
+
+    // What the troubleshooter and the printer log read, as last answered.
+
+    /// <summary>The queues the spooler last gave; the old list stays when a read fails.</summary>
+    public IReadOnlyList<SystemPrinter> Queues { get; private set; } = [];
+
+    /// <summary>The network services last announced.</summary>
+    public IReadOnlyList<IppService> Services { get; private set; } = [];
+
+    /// <summary>What each network printer's address last said, by printer id; a printer with no entry has not been asked yet.</summary>
+    public IReadOnlyDictionary<string, AddressCheck> IppReads => _ippReads;
+    private readonly Dictionary<string, AddressCheck> _ippReads = [];
+
+    /// <summary>What the last failed pass was, for the troubleshooter; cleared when a pass is done.</summary>
+    public PrinterFailure? LastFailure { get; private set; }
+
+    /// <summary>The printer stopped telling how a pass went, so it may not have printed (the core has no word for it).</summary>
+    public bool WasUnconfirmed(string jobId) => _unconfirmed.Contains(jobId);
+    private readonly HashSet<string> _unconfirmed = [];
+
+    /// <summary>The prefs of each printer by id, as the core last saved them.</summary>
+    public PrinterPrefs PrefsOf(string printerId) => _prefs.TryGetValue(printerId, out var prefs) ? prefs : new PrinterPrefs();
+
+    /// <summary>Does something on the core, then performs the effects it asked for. Call it on the view model's thread.</summary>
+    public void Act(Action<StateCore> action)
+    {
+        lock (_gate)
+        {
+            action(_core);
+            Pump();
+        }
+    }
+
+    /// <summary>The same for a call that answers something.</summary>
+    public T Act<T>(Func<StateCore, T> action)
+    {
+        lock (_gate)
+        {
+            var result = action(_core);
+            Pump();
+            return result;
+        }
+    }
+
+    /// <summary>The job the plan stands for now, for saving as a PDF; null when there is nothing to print.</summary>
+    public SheetJob? CurrentSheetJob()
+    {
+        lock (_gate)
+        {
+            string? json = _core.CurrentSheetJob();
+            Pump();
+            if (json is null) return null;
+            using var document = JsonDocument.Parse(json);
+            return MapJob(document.RootElement);
+        }
+    }
+
+    /// <summary>
+    /// Completes when no effect work is in flight and no effects are waiting. A timer that has not run out and a settings
+    /// write that waits for the edits to pause are not work in flight.
+    /// </summary>
+    public Task WhenIdleAsync()
+    {
+        lock (_gate)
+        {
+            if (_inFlight == 0) return Task.CompletedTask;
+            return (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        _stop.Cancel();
+        if (_network is not null) _network.Changed -= OnNetworkChanged;
+        foreach (var timer in _timers) timer.Dispose();
+        FlushSettings();
+        _saveTimer?.Dispose();
+        _core.Dispose();
+    }
+
+    // MARK: The loop
+
+    /// <summary>Performs what the core asks for until it asks for nothing, then reads its snapshot. Under the gate.</summary>
+    private void Pump()
+    {
+        while (true)
+        {
+            using var effects = JsonDocument.Parse(_core.TakeEffects());
+            if (effects.RootElement.GetArrayLength() == 0) break;
+            foreach (var effect in effects.RootElement.EnumerateArray()) Perform(effect);
+        }
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        using var document = JsonDocument.Parse(_core.Snapshot());
+        _snapshot = ReadSnapshot(document.RootElement);
+        if (_loads == 0) _fresh.Clear();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Hands the work to the view model's thread, in the order it was posted.</summary>
+    private void Post(Action work)
+    {
+        void Run()
+        {
+            lock (_gate)
+            {
+                if (!_disposed) work();
+            }
+        }
+
+        if (_context is not null)
+        {
+            _context.Post(_ => Run(), null);
+            return;
+        }
+        _posted.Enqueue(Run);
+        if (Interlocked.CompareExchange(ref _draining, 1, 0) == 0) ThreadPool.QueueUserWorkItem(_ => Drain());
+    }
+
+    private void Drain()
+    {
+        while (true)
+        {
+            while (_posted.TryDequeue(out var work)) work();
+            Volatile.Write(ref _draining, 0);
+            if (_posted.IsEmpty || Interlocked.CompareExchange(ref _draining, 1, 0) != 0) return;
+        }
+    }
+
+    /// <summary>Feeds the core an event that came on its own (a progress report, a timer, the network changing).</summary>
+    private void Apply(string eventJson, Action? record = null)
+    {
+        try
+        {
+            record?.Invoke();
+            _core.Handle(eventJson);
+            Pump();
+        }
+        catch (Exception e)
+        {
+            Trace.TraceError($"The state machine refused an event: {e.Message}");
+        }
+    }
+
+    /// <summary>What a piece of work came to: the event that tells the core, and what the host notes of it first.</summary>
+    private readonly record struct Answer(string Event, Action? Record = null);
+
+    /// <summary>
+    /// Runs the work off the view model's thread. Whatever it does or fails with comes back as one event, and the work
+    /// counts as in flight until the core has had it.
+    /// </summary>
+    private void Start(Func<CancellationToken, Task<Answer>> work, Func<Exception, Answer> failed)
+    {
+        _inFlight++;
+        var token = _stop.Token;
+        _ = Task.Run(async () =>
+        {
+            Answer answer;
+            try
+            {
+                answer = await work(token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                answer = failed(e);
+            }
+            Post(() =>
+            {
+                Apply(answer.Event, answer.Record);
+                if (--_inFlight == 0 && _idle is { } idle)
+                {
+                    _idle = null;
+                    idle.TrySetResult();
+                }
+            });
+        });
+    }
+
+    private void Start(Func<CancellationToken, Answer> work, Func<Exception, Answer> failed) =>
+        Start(token => Task.FromResult(work(token)), failed);
+
+    /// <summary>Answers at once what could not even be started, so the core is never left waiting.</summary>
+    private void Answered(string eventJson)
+    {
+        _inFlight++;
+        Post(() =>
+        {
+            Apply(eventJson);
+            if (--_inFlight == 0 && _idle is { } idle)
+            {
+                _idle = null;
+                idle.TrySetResult();
+            }
+        });
+    }
+
+    // MARK: Documents
+
+    // The loader's own objects, by the id the core gave the document. A document that was turned or laid out again has
+    // one object for each state it was in, since a job that is printed again may still hold an earlier one.
+    private readonly Dictionary<ulong, List<LoadedDocument>> _versions = [];
+
+    // Documents the loader opened that the core has not listed yet.
+    private readonly List<(string Path, LoadedDocument Document)> _fresh = [];
+
+    /// <summary>The object of a document as the core now has it: turned as the core turned it, laid out as the core asked.</summary>
+    private LoadedDocument Resolve(ulong id, string path, JsonElement loaded)
+    {
+        var wanted = StateJson.Document(loaded);
+        if (!_versions.TryGetValue(id, out var versions))
+        {
+            int at = _fresh.FindIndex(f => f.Path == path);
+            var first = wanted;
+            if (at >= 0)
+            {
+                first = _fresh[at].Document;
+                _fresh.RemoveAt(at);
+            }
+            _versions[id] = versions = [first];
+        }
+        if (versions.FirstOrDefault(v => v.Equals(wanted)) is { } same) return same;
+        if (versions.FirstOrDefault(v => v.Pages.SequenceEqual(wanted.Pages)) is not { } like)
+        {
+            versions.Add(wanted);
+            return wanted;
+        }
+        var turned = like with { Turns = wanted.Turns };
+        _loader.Carry(like, turned);
+        versions.Add(turned);
+        return turned;
+    }
+
+    // MARK: Snapshot
+
+    private PrinterCapabilities? _capabilities;
+    private string? _capabilitiesText;
+    private IReadOnlyList<int>? _lastValidRange;
+
+    private StateSnapshot ReadSnapshot(JsonElement s)
+    {
+        var printers = s.List("printers", StateJson.Printer);
+        string? selectedId = s.TextOrNull("selected_printer");
+        var selected = printers.FirstOrDefault(p => p.Id == selectedId);
+
+        PrinterCapabilities? capabilities = null;
+        if (!s.IsNull("capabilities"))
+        {
+            string text = s.Property("capabilities").GetRawText();
+            if (text != _capabilitiesText)
+            {
+                _capabilities = StateJson.Capabilities(s.Property("capabilities"));
+                _capabilitiesText = text;
+            }
+            capabilities = _capabilities;
+        }
+        else
+        {
+            _capabilitiesText = null;
+        }
+
+        var settings = StateJson.Settings(s.Property("settings"));
+        var documents = s.List("documents", d =>
+        {
+            ulong id = d.Property("id").GetUInt64();
+            var laid = d.IsNull("laid_on") ? (LayoutSize?)null : new LayoutSize(d.Property("laid_on").Property("width").GetDouble(), d.Property("laid_on").Property("height").GetDouble());
+            return new StateDocument(id, d.Text("path"), Resolve(id, d.Text("path"), d.Property("loaded")), laid);
+        });
+        string pageRange = s.Text("page_range");
+        var jobs = s.List("jobs", j =>
+        {
+            string id = j.Text("id");
+            if (!_started.TryGetValue(id, out var started)) _started[id] = started = DateTimeOffset.Now;
+            return new JobRecord(id, j.Text("name"), j.Text("printer_name"), j.Number("sheets"), j.Number("copies"),
+                                 Enum.Parse<JobState>(j.Text("state")), j.TextOrNull("detail"), started);
+        });
+
+        var plan = new Lazy<JobPlan?>(() => PlanOf(documents, pageRange, settings, capabilities, selected));
+        return new StateSnapshot(
+            s.Property("revision").GetUInt64(), printers, selected, capabilities, settings,
+            s.IsNull("task") ? null : PrintTasks.TryParse(s.Text("task")),
+            s.IsNull("current_task") ? null : PrintTasks.TryParse(s.Text("current_task")),
+            StateJson.FileOf<List<UserPreset>>(s.Property("user_presets").GetRawText()),
+            s.TextOrNull("applied_preset"), documents, pageRange, s.TextOrNull("page_range_error"), s.Number("preview_side"),
+            s.IsNull("duplex_card") ? null : DuplexCardOf(s.Property("duplex_card")),
+            jobs,
+            s.IsNull("error") ? null : ErrorOf(s.Property("error")),
+            s.TextOrNull("sent_message"),
+            s.IsNull("certificate_request") ? null : CertificateRequestOf(s.Property("certificate_request")),
+            s.IsNull("password_request") ? null : new PasswordRequest(s.Property("password_request").Text("name"), s.Property("password_request").Flag("wrong")),
+            s.Flag("is_busy"), s.Flag("is_adding_files"), s.Flag("can_cancel_job"), s.Text("print_label"),
+            s.TextOrNull("print_disabled_reason"), s.Text("status"), s.Text("status_accessible"), plan);
+    }
+
+    private readonly Dictionary<string, DateTimeOffset> _started = [];
+
+    private static DuplexCard DuplexCardOf(JsonElement e) => new(Enum.Parse<DuplexStep>(e.Text("step")), e.Text("text"), e.Number("sheets"));
+
+    private static AppError ErrorOf(JsonElement e) => new(
+        e.Text("title"), e.Text("detail"), e.IsNull("problem") ? null : StateJson.Problem(e.Property("problem")),
+        e.Flag("suggests_troubleshooter"), e.Flag("is_notice"));
+
+    private static CertificateRequest CertificateRequestOf(JsonElement e) =>
+        new(StateJson.Certificate(e.Property("certificate")), e.Text("name"), e.TextOrNull("device_uuid"));
+
+    /// <summary>
+    /// The plan of the documents for the page range typed. A range that does not parse keeps the last one that did, so the
+    /// preview stays while it is typed.
+    /// </summary>
+    private JobPlan? PlanOf(IReadOnlyList<StateDocument> documents, string pageRange, PrintSettings settings,
+                            PrinterCapabilities? capabilities, PrinterInfo? printer)
+    {
+        if (documents.Count == 0)
+        {
+            _lastValidRange = null;
+            return null;
+        }
+        IReadOnlyList<int>? range = null;
+        if (pageRange.Trim().Length > 0)
+        {
+            var parsed = PageRange.Parse(pageRange, documents.Sum(d => d.Loaded.Pages.Count));
+            range = parsed.IsSuccess ? parsed.Pages : _lastValidRange;
+        }
+        _lastValidRange = range;
+        return PrintJobs.Plan([.. documents.Select(d => d.Loaded)], range, settings, capabilities,
+                              printer is null ? new PrinterPrefs() : PrefsOf(printer.Id));
+    }
+}

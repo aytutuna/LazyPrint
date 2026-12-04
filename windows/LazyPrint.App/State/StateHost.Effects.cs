@@ -1,0 +1,329 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LazyPrint.App.Printing;
+using LazyPrint.App.Services;
+using LazyPrint.Core;
+
+namespace LazyPrint.App.State;
+
+internal sealed partial class StateHost
+{
+    private readonly Dictionary<(string Job, int Pass), CancellationTokenSource> _passes = [];
+    private readonly List<Timer> _timers = [];
+    private Timer? _saveTimer;
+    private string? _pendingSettings;
+    private bool _networkStarted;
+
+    private void Perform(JsonElement effect)
+    {
+        var c = effect.TryGetProperty("c", out var content) ? content : default;
+        switch (effect.Variant())
+        {
+            case "ReadQueues":
+                Start(_ =>
+                      {
+                          var queues = _printers.Queues();
+                          return new Answer(StateJson.Event("QueuesRead", StateJson.ArrayOf(queues, StateJson.Queue)), () => Queues = queues);
+                      },
+                      _ => new Answer(StateJson.Event("QueuesFailed")));
+                break;
+            case "ReadCapabilities":
+                ReadCapabilities(c.Text("printer_id"), c.Text("queue"));
+                break;
+            case "StartNetwork":
+                StartNetwork();
+                break;
+            case "ReadNetwork":
+                ReadNetwork(c.Property("request").GetUInt64(), c.Text("printer_id"), StateJson.Endpoint(c.Property("endpoint")));
+                break;
+            case "ResolveAgain":
+                _network?.Restart();
+                break;
+            case "TrustCertificate":
+                _network?.Trust(StateJson.Certificate(c.Property("certificate")), c.TextOrNull("device_uuid"), c.Text("name"));
+                break;
+            case "LoadFile":
+                LoadFile(c.Property("request").GetUInt64(), c.Text("path"), c.TextOrNull("password"));
+                break;
+            case "Relay":
+                Relay(c.Property("document").GetUInt64(), c.Property("paper"));
+                break;
+            case "SendPass":
+                SendPass(MapJob(c.Property("job")), c.Property("pass").GetInt32(), c.Flag("demo_out_of_paper"), c.Flag("demo_duplex"));
+                break;
+            case "CancelPass":
+                if (_passes.TryGetValue((c.Text("job_id"), c.Property("pass").GetInt32()), out var running)) running.Cancel();
+                break;
+            case "BeginBackground":
+            case "EndBackground":
+                // Windows keeps running when the window is not in front.
+                break;
+            case "SaveSettings":
+                SaveSettings(c.Text("json"), c.Flag("debounced"));
+                break;
+            case "SavePresets":
+                SettingsStore.SavePresets(StateJson.FileOf<List<UserPreset>>(c.Text("json")), _directory);
+                break;
+            case "SavePrinterPrefs":
+                _prefs = StateJson.FileOf<Dictionary<string, PrinterPrefs>>(c.Text("json"));
+                SettingsStore.SavePrinters(_prefs, _directory);
+                break;
+            case "SavePendingBacks":
+                SettingsStore.SavePendingBacks(c.TextOrNull("json"), _directory);
+                break;
+            case "StartTimer":
+                StartTimer(c.Text("timer"), c.Property("millis").GetInt64());
+                break;
+            case "OpenLazyScan":
+                try
+                {
+                    _system.OpenLazyScan();
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceWarning($"Lazy Scan did not start: {e.Message}");
+                }
+                break;
+            default:
+                throw new InvalidOperationException($"The state machine asked for {effect.Variant()}, which the host does not know.");
+        }
+    }
+
+    // MARK: Reads
+
+    private void ReadCapabilities(string printerId, string queue) =>
+        Start(_ =>
+              {
+                  var capabilities = _printers.Capabilities(queue);
+                  return new Answer(CapabilitiesRead(printerId, capabilities));
+              },
+              _ => new Answer(CapabilitiesRead(printerId, null)));
+
+    private static string CapabilitiesRead(string printerId, PrinterCapabilities? capabilities) =>
+        StateJson.Event("CapabilitiesRead", new JsonObject
+        {
+            ["printer_id"] = printerId,
+            ["capabilities"] = capabilities is null ? null : StateJson.Capabilities(capabilities),
+        });
+
+    private void StartNetwork()
+    {
+        if (_network is null)
+        {
+            Answered(NetworkServices([]));
+            return;
+        }
+        if (!_networkStarted)
+        {
+            _networkStarted = true;
+            _network.Changed += OnNetworkChanged;
+            _network.Start();
+        }
+        Answered(NetworkServices(_network.Services));
+    }
+
+    private string NetworkServices(IReadOnlyList<IppService> services)
+    {
+        Services = services;
+        return StateJson.Event("NetworkServices", StateJson.ArrayOf(services, StateJson.Service));
+    }
+
+    private void OnNetworkChanged()
+    {
+        if (_network is null) return;
+        var services = _network.Services;
+        Post(() => Apply(NetworkServices(services)));
+    }
+
+    private void ReadNetwork(ulong request, string printerId, IppEndpoint endpoint)
+    {
+        if (_network is null)
+        {
+            Answered(NetworkFailed(request, printerId));
+            return;
+        }
+        Start(async token =>
+              {
+                  var check = await _network.ReadAsync(endpoint, token).ConfigureAwait(false);
+                  var answer = StateJson.Event("NetworkRead", new JsonObject
+                  {
+                      ["request"] = request,
+                      ["printer_id"] = printerId,
+                      ["check"] = StateJson.Check(check),
+                  });
+                  return new Answer(answer, () => _ippReads[printerId] = check);
+              },
+              _ => new Answer(NetworkFailed(request, printerId)));
+    }
+
+    private static string NetworkFailed(ulong request, string printerId) =>
+        StateJson.Event("NetworkFailed", new JsonObject { ["request"] = request, ["printer_id"] = printerId });
+
+    // MARK: Files
+
+    private void LoadFile(ulong request, string path, string? password)
+    {
+        _loads++;
+        Start(async token =>
+              {
+                  var document = await _loader.LoadAsync(path, token, password).ConfigureAwait(false);
+                  var loaded = StateJson.Loaded(document, document.Kind is DocumentKind.Imposed);
+                  return new Answer(FileLoaded(request, new JsonObject { ["Ok"] = loaded }), () =>
+                  {
+                      _fresh.Add((path, document));
+                      _loads--;
+                  });
+              },
+              e =>
+              {
+                  var error = e is PdfPasswordException
+                      ? new JsonObject { ["t"] = "Locked" }
+                      : new JsonObject { ["t"] = "Unreadable", ["c"] = e.Message };
+                  return new Answer(FileLoaded(request, new JsonObject { ["Err"] = error }), () => _loads--);
+              });
+    }
+
+    private static string FileLoaded(ulong request, JsonObject result) =>
+        StateJson.Event("FileLoaded", new JsonObject { ["request"] = request, ["result"] = result });
+
+    private void Relay(ulong document, JsonElement paperJson)
+    {
+        var paper = new LayoutSize(paperJson.Property("width").GetDouble(), paperJson.Property("height").GetDouble());
+        var paperNode = new JsonObject { ["width"] = paper.Width, ["height"] = paper.Height };
+        var current = _versions.TryGetValue(document, out var versions) ? versions[^1] : null;
+        LoadedDocument? laid = null;
+        if (current is not null)
+        {
+            try
+            {
+                laid = _loader.Relayout(current, paper);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceWarning($"A text document was not laid out again: {e.Message}");
+            }
+        }
+        if (laid is null)
+        {
+            Answered(StateJson.Event("RelayFailed", new JsonObject { ["document"] = document, ["paper"] = paperNode }));
+            return;
+        }
+        versions!.Add(laid);
+        Answered(StateJson.Event("Relaid", new JsonObject
+        {
+            ["document"] = document,
+            ["paper"] = paperNode,
+            ["loaded"] = StateJson.Loaded(laid, true),
+        }));
+    }
+
+    // MARK: Printing
+
+    private SheetJob MapJob(JsonElement job)
+    {
+        string id = job.Text("id");
+        string name = job.Text("name");
+        var printer = StateJson.Printer(job.Property("printer"));
+        var capabilities = job.IsNull("capabilities") ? null : StateJson.Capabilities(job.Property("capabilities"));
+        var settings = StateJson.Settings(job.Property("settings"));
+        switch (job.Property("kind").Variant())
+        {
+            case "Documents":
+                var documents = job.List("documents", d => Resolve(d.Property("id").GetUInt64(), d.Text("path"), d.Property("loaded")));
+                IReadOnlyList<int>? range = job.IsNull("range") ? null : job.List("range", r => r.GetInt32());
+                var plan = PrintJobs.Plan(documents, range, settings, capabilities, PrefsOf(printer.Id));
+                return new SheetJob(name, printer, capabilities, settings, plan, documents, id);
+            case "TestPage":
+                var itemSettings = SheetJob.ItemSettings(settings);
+                var area = PrintJobs.Area(itemSettings, capabilities);
+                var info = new TestPageInfo(printer.Name, printer.Model ?? capabilities?.MakeAndModel ?? "", printer.Address ?? "", DateTime.Now.ToString("g"));
+                return SheetJob.OfItems(id, name, printer, capabilities, settings, area, [new DrawnItems(TestPage.Make(area, info))]);
+            default:
+                var (front, back) = ManualDuplex.CheckSheet(PrintJobs.Area(settings, capabilities));
+                var kind = job.Property("kind");
+                var side = kind.Variant() == "CheckFront"
+                    ? new DrawnItems(front)
+                    : new DrawnItems(back, kind.Property("c").Flag("turned"));
+                return SheetJob.OfItems(id, name, printer, capabilities, settings, PrintJobs.Area(settings, capabilities), [side]);
+        }
+    }
+
+    private void SendPass(SheetJob job, int pass, bool outOfPaper, bool duplex)
+    {
+        Demo.OutOfPaper = outOfPaper;
+        Demo.Duplex = duplex;
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        _passes[(job.Id, pass)] = cancel;
+        var progress = new ProgressReport(status => Post(() => Apply(
+            StateJson.Event("PassProgress", new JsonObject { ["job_id"] = job.Id, ["pass"] = pass, ["status"] = StateJson.Status(status) }),
+            () =>
+            {
+                if (status.Unconfirmed) _unconfirmed.Add(job.Id);
+            })));
+
+        Answer Ended(Exception? error) => new(
+            StateJson.Event("PassEnded", new JsonObject { ["job_id"] = job.Id, ["pass"] = pass, ["outcome"] = StateJson.Outcome(error) }),
+            () =>
+            {
+                _passes.Remove((job.Id, pass));
+                cancel.Dispose();
+                LastFailure = error is null ? null : PrinterFailure.From(job.Printer.Name, error) ?? LastFailure;
+            });
+
+        Start(async _ =>
+              {
+                  try
+                  {
+                      await _sheets.PrintAsync(job, pass, progress, cancel.Token).ConfigureAwait(false);
+                      return Ended(null);
+                  }
+                  catch (Exception e)
+                  {
+                      return Ended(e);
+                  }
+              },
+              Ended);
+    }
+
+    private sealed class ProgressReport(Action<JobStatus> report) : IProgress<JobStatus>
+    {
+        public void Report(JobStatus value) => report(value);
+    }
+
+    // MARK: Files on disk
+
+    private void SaveSettings(string json, bool debounced)
+    {
+        _pendingSettings = json;
+        if (!debounced)
+        {
+            FlushSettings();
+            return;
+        }
+        _saveTimer ??= new Timer(_ =>
+        {
+            lock (_gate) FlushSettings();
+        });
+        _saveTimer.Change(_saveDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void FlushSettings()
+    {
+        if (_pendingSettings is not { } json) return;
+        _pendingSettings = null;
+        SettingsStore.Save(StateJson.FileOf<PrintSettings>(json), _directory);
+    }
+
+    private void StartTimer(string timer, long millis)
+    {
+        Timer? started = null;
+        started = new Timer(_ =>
+        {
+            Post(() => Apply(StateJson.Event("Timer", JsonValue.Create(timer))));
+            lock (_gate) _timers.Remove(started!);
+            started?.Dispose();
+        }, null, TimeSpan.FromMilliseconds(millis), Timeout.InfiniteTimeSpan);
+        _timers.Add(started);
+    }
+}
