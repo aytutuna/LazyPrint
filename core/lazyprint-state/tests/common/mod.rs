@@ -1,4 +1,5 @@
 //! A pretend system for the seam tests: queues, capabilities, files and a printer that records what it is sent.
+#![allow(dead_code)]
 
 use lazy_ipp::address::PrinterAddress;
 use lazy_ipp::capabilities::Capabilities;

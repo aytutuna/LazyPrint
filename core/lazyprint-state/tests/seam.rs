@@ -116,7 +116,7 @@ fn a_refresh_that_came_while_one_ran_runs_once_more() {
 }
 
 #[test]
-fn each_printer_brings_back_its_own_paper_color_and_quality() {
+fn each_printer_brings_back_its_own_paper_sides_color_and_quality() {
     let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.with_queue("Brother", false, true);
@@ -125,29 +125,42 @@ fn each_printer_brings_back_its_own_paper_color_and_quality() {
         s.paper_id = "a5".into();
         s.color = ColorChoice::Gray;
         s.quality = QualityChoice::Best;
+        s.sides = Sides::LongEdge;
         s.copies = 3;
     });
 
     // A printer never used keeps what is in front of the user, and then remembers it too.
     rig.act(|c| c.select_printer("system:Brother"));
     assert_eq!(rig.core.settings().paper_id, "a5");
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
     rig.edit(|s| {
         s.paper_id = "legal".into();
         s.color = ColorChoice::Color;
+        s.sides = Sides::OneSided;
     });
 
     rig.act(|c| c.select_printer("system:HP LaserJet"));
     assert_eq!(rig.core.settings().paper_id, "a5");
     assert_eq!(rig.core.settings().color, ColorChoice::Gray);
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
     assert_eq!(rig.core.settings().copies, 3);
 
     rig.act(|c| c.select_printer("system:Brother"));
     assert_eq!(rig.core.settings().paper_id, "legal");
     assert_eq!(rig.core.settings().color, ColorChoice::Color);
     assert_eq!(rig.core.settings().quality, QualityChoice::Best);
-}
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
 
-// MARK: Tasks, presets and settings
+    // They are kept across a restart.
+    rig.core.flush_settings();
+    rig.settle();
+    rig.restart(AppPlatform::Mac);
+    rig.refresh();
+    rig.act(|c| c.select_printer("system:HP LaserJet"));
+    assert_eq!(rig.core.settings().paper_id, "a5");
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
+    assert_eq!(rig.core.settings().color, ColorChoice::Gray);
+}
 
 #[test]
 fn a_booklet_task_sets_the_booklet_and_keeps_the_rest() {
@@ -200,18 +213,27 @@ fn a_preset_name_in_use_asks_before_it_replaces() {
 }
 
 #[test]
-fn applying_a_preset_sets_the_options_and_leaves_copies() {
+fn applying_a_preset_sets_the_options_and_leaves_copies_and_the_task() {
     let mut rig = Rig::demo();
-    rig.edit(|s| s.paper_id = "a5".into());
-    rig.core.save_preset("Small", false);
     rig.edit(|s| {
-        s.paper_id = "letter".into();
-        s.copies = 4;
+        s.paper_id = "a5".into();
+        s.sides = Sides::LongEdge;
     });
-    rig.act(|c| c.apply_preset("Small"));
-    assert_eq!(rig.core.settings().paper_id, "a5");
-    assert_eq!(rig.core.settings().copies, 4);
-    assert_eq!(rig.core.applied_preset(), Some("Small"));
+    rig.core.save_preset("Notes", false);
+    rig.act(|c| c.start_task(PrintTask::Photos));
+    rig.edit(|s| s.copies = 3);
+
+    rig.act(|c| c.apply_preset("notes"));
+
+    let s = rig.core.settings();
+    assert_eq!(s.paper_id, "a5");
+    assert_eq!(s.sides, Sides::LongEdge);
+    assert_eq!(s.photo_size_id, "page");
+    assert_eq!(s.copies, 3);
+    assert_eq!(s.task_id, None);
+    assert_eq!(rig.core.task(), None);
+    let preset = rig.core.user_presets()[0].clone();
+    assert!(rig.core.is_current(&preset));
 }
 
 #[test]
@@ -526,8 +548,17 @@ fn documents_can_be_moved_and_removed() {
 
 #[test]
 fn adding_files_is_set_until_the_last_work_is_done() {
-    let mut rig = Rig::quiet();
+    let mut rig = Rig::demo();
+    assert!(!rig.core.is_adding_files());
     rig.core.begin_adding_files();
+    assert!(rig.core.is_adding_files());
+    assert_eq!(
+        rig.core.print_disabled_reason().as_deref(),
+        Some("Opening files\u{2026}")
+    );
+    assert_eq!(rig.core.status_message(), "Opening files\u{2026}");
+    rig.core.begin_adding_files();
+    rig.core.end_adding_files();
     assert!(rig.core.is_adding_files());
     rig.core.end_adding_files();
     assert!(!rig.core.is_adding_files());
@@ -548,16 +579,25 @@ fn the_page_range_goes_with_the_last_document_only() {
 }
 
 #[test]
-fn turning_a_file_turns_its_pages() {
+fn turning_a_file_stays_with_it_when_moved() {
     let mut rig = Rig::quiet();
-    rig.add(&[("a.pdf", FileSpec::Pdf(2))]);
-    assert!(rig.core.can_turn());
+    rig.add(&[("a.pdf", FileSpec::Pdf(2)), ("b.pdf", FileSpec::Pdf(1))]);
     rig.act(|c| c.turn(0, 1));
-    assert_eq!(rig.core.documents()[0].loaded.turns_of(0), 1);
-    assert_eq!(rig.core.documents()[0].loaded.turns_of(1), 1);
+    rig.act(|c| c.move_document(0, 1));
+    assert_eq!(rig.core.documents()[1].loaded.turns, [1, 1]);
+    assert!(!rig.core.documents()[0].loaded.is_turned());
 }
 
-// MARK: Printing
+#[test]
+fn turning_the_shown_side_turns_its_pages_and_stays_on_them() {
+    let mut rig = Rig::quiet();
+    rig.add(&[("a.pdf", FileSpec::Pdf(3))]);
+    rig.core.set_preview_side(1);
+    assert!(rig.core.can_turn_pages(&[1]));
+    rig.act(|c| c.turn_pages(&[1], -1));
+    assert_eq!(rig.core.documents()[0].loaded.turns, [0, 3, 0]);
+    assert_eq!(rig.core.preview_side(), 1);
+}
 
 #[test]
 fn a_printed_job_is_recorded_and_says_what_was_sent() {
@@ -1387,12 +1427,29 @@ fn the_demo_printers_switch_changes_the_sides_it_offers() {
 }
 
 #[test]
-fn out_of_paper_on_the_demo_printer_shows_in_its_row() {
+fn out_of_paper_on_the_demo_printer_shows_in_its_row_and_stops_the_job() {
     let mut rig = Rig::demo();
     rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
     rig.act(|c| c.set_demo_out_of_paper(true));
     assert_eq!(rig.core.printers()[0].problems[0].title, "Out of paper");
+
+    rig.act(|c| c.print());
+    let error = rig.core.error().unwrap();
+    assert_eq!(error.title, "Out of paper");
+    assert!(error.suggests_troubleshooter);
+    assert_eq!(rig.core.jobs()[0].state, JobState::Failed);
+    assert!(
+        rig.core
+            .snapshot()
+            .printers
+            .iter()
+            .any(|p| p.problems.iter().any(|q| q.title == "Out of paper"))
+    );
+    assert_eq!(rig.world.demo_flags.last(), Some(&(true, true)));
+
     rig.act(|c| c.set_demo_out_of_paper(false));
+    rig.act(|c| c.print());
+    assert_eq!(rig.core.jobs()[0].state, JobState::Done);
     assert!(rig.core.printers()[0].problems.is_empty());
 }
 
