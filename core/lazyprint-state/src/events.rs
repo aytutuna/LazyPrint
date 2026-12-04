@@ -16,20 +16,23 @@ pub enum Timer {
     RestoreGiveUp,
 }
 
-/// What the core asks of the platform. Each effect that has an answer is answered with an `Event`.
+/// What the core asks of the platform. Every effect that reads something (queues, capabilities, a network printer, a
+/// file, a text layout) must be answered, with its failure event when it cannot be done: the core waits for the answer
+/// and, for some reads, does not ask again until it comes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// Read the system's print queues; answered by `QueuesRead`.
+    /// Read the system's print queues; answered by `QueuesRead`, or `QueuesFailed` to keep the last list.
     ReadQueues,
-    /// Read what a system queue can do; answered by `CapabilitiesRead`.
+    /// Read what a system queue can do; answered by `CapabilitiesRead`, with none when it gave no answer.
     ReadCapabilities {
         printer_id: String,
         queue: String,
     },
     /// Start looking for network printers; answered by `NetworkServices` now and whenever the list changes.
     StartNetwork,
-    /// Ask a network printer how it is; answered by `NetworkRead`.
+    /// Ask a network printer how it is; answered by `NetworkRead` or `NetworkFailed` with the same request.
     ReadNetwork {
+        request: u64,
         printer_id: String,
         endpoint: Endpoint,
     },
@@ -50,20 +53,24 @@ pub enum Effect {
         password: Option<String>,
         paper: LayoutSize,
     },
-    /// Lay a text document out again on other paper; answered by `Relaid`.
+    /// Lay a text document out again on other paper; answered by `Relaid` or `RelayFailed`.
     Relay {
         document: u64,
         path: String,
         paper: LayoutSize,
     },
-    /// Print one pass of a job; answered by any number of `PassProgress` and one `PassEnded`.
+    /// Print one pass of a job; answered by any number of `PassProgress` and one `PassEnded`, all with the same job
+    /// and pass. The demo printer's switches go with it, for the platform's demo printer.
     SendPass {
         job: Box<SheetJob>,
         pass: usize,
+        demo_out_of_paper: bool,
+        demo_duplex: bool,
     },
     /// Stop a pass; it ends with `PassEnded`.
     CancelPass {
         job_id: String,
+        pass: usize,
     },
     /// Ask the system for background time while a pass runs; it may say time is up with `BackgroundExpired`.
     BeginBackground {
@@ -99,29 +106,45 @@ pub enum Effect {
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
     QueuesRead(Vec<SystemQueue>),
+    /// The queues could not be read; the last list stays.
+    QueuesFailed,
     CapabilitiesRead {
         printer_id: String,
         capabilities: Option<Capabilities>,
     },
     NetworkServices(Vec<Service>),
     NetworkRead {
+        request: u64,
         printer_id: String,
         check: AddressCheck,
+    },
+    /// The read could not be done at all, as if the printer had not answered.
+    NetworkFailed {
+        request: u64,
+        printer_id: String,
     },
     FileLoaded {
         request: u64,
         result: Result<Loaded, LoadError>,
     },
+    /// The text document laid out on `paper`.
     Relaid {
         document: u64,
+        paper: LayoutSize,
         loaded: Loaded,
+    },
+    RelayFailed {
+        document: u64,
+        paper: LayoutSize,
     },
     PassProgress {
         job_id: String,
+        pass: usize,
         status: JobStatus,
     },
     PassEnded {
         job_id: String,
+        pass: usize,
         outcome: PassOutcome,
     },
     BackgroundExpired {

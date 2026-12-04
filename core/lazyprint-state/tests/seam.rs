@@ -16,7 +16,7 @@ fn ids(core: &Core) -> Vec<String> {
 
 #[test]
 fn refresh_lists_the_queues_then_the_demo_printer() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.with_queue("Brother", false, true);
     rig.refresh();
@@ -29,7 +29,7 @@ fn refresh_lists_the_queues_then_the_demo_printer() {
 
 #[test]
 fn virtual_queues_are_left_out() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.queues = vec![
         queue("Microsoft Print to PDF", false, &[]),
         queue("OneNote (Desktop)", false, &[]),
@@ -41,7 +41,7 @@ fn virtual_queues_are_left_out() {
 
 #[test]
 fn the_demo_printer_is_used_only_when_it_is_chosen() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.refresh();
     rig.add(&[("a.pdf", FileSpec::Pdf(3))]);
     assert_eq!(ids(&rig.core), ["demo"]);
@@ -58,7 +58,7 @@ fn the_demo_printer_is_used_only_when_it_is_chosen() {
 
 #[test]
 fn the_default_printer_is_used_until_one_is_chosen() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", false, true);
     rig.with_queue("Brother", true, true);
     rig.refresh();
@@ -72,7 +72,7 @@ fn the_default_printer_is_used_until_one_is_chosen() {
 
 #[test]
 fn a_printer_that_went_away_is_not_used() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.with_queue("Brother", false, true);
     rig.refresh();
@@ -87,7 +87,7 @@ fn a_printer_that_went_away_is_not_used() {
 
 #[test]
 fn a_row_says_what_is_wrong_with_its_printer() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.queues = vec![queue("HP LaserJet", true, &[QueueState::PaperOut])];
     rig.refresh();
     let row = &rig.core.printers()[0];
@@ -97,7 +97,7 @@ fn a_row_says_what_is_wrong_with_its_printer() {
 
 #[test]
 fn the_capabilities_are_read_once_and_kept() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.refresh();
     rig.refresh();
@@ -107,7 +107,7 @@ fn the_capabilities_are_read_once_and_kept() {
 
 #[test]
 fn a_refresh_that_came_while_one_ran_runs_once_more() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.core.refresh_printers();
     rig.core.refresh_printers();
@@ -117,7 +117,7 @@ fn a_refresh_that_came_while_one_ran_runs_once_more() {
 
 #[test]
 fn each_printer_brings_back_its_own_paper_color_and_quality() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.with_queue("Brother", false, true);
     rig.refresh();
@@ -280,7 +280,7 @@ fn settings_survive_a_restart_from_the_same_files() {
 
 #[test]
 fn a_copy_count_is_kept_in_range() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.edit(|s| s.copies = 0);
     assert_eq!(rig.core.settings().copies, 1);
     rig.edit(|s| s.copies = 5000);
@@ -299,13 +299,13 @@ fn a_first_run_starts_in_the_document_task() {
 
 #[test]
 fn the_test_page_waits_for_a_printer() {
-    let rig = Rig::new();
+    let rig = Rig::quiet();
     assert!(rig.core.test_page_block().is_some());
 }
 
 #[test]
 fn scan_and_print_opens_lazy_scan_when_it_is_installed() {
-    let mut rig = Rig::with(
+    let mut rig = Rig::quiet_with(
         AppPlatform::Mac,
         Startup {
             lazy_scan_installed: true,
@@ -316,7 +316,7 @@ fn scan_and_print_opens_lazy_scan_when_it_is_installed() {
     rig.act(|c| c.start_task(PrintTask::ScanAndPrint));
     assert!(rig.world.opened_scan);
 
-    let mut without = Rig::new();
+    let mut without = Rig::quiet();
     assert!(
         without
             .core
@@ -378,7 +378,7 @@ fn a_page_range_past_the_end_is_reported_and_stops_print() {
 
 #[test]
 fn a_file_that_cannot_be_read_is_reported_and_the_others_go_in() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[("report.docx", FileSpec::Bad), ("b.pdf", FileSpec::Pdf(1))]);
     let names: Vec<_> = rig
         .core
@@ -392,7 +392,7 @@ fn a_file_that_cannot_be_read_is_reported_and_the_others_go_in() {
 
 #[test]
 fn a_locked_pdf_asks_for_its_password_and_is_not_reported_unreadable() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[
         ("locked.pdf", FileSpec::Locked("secret")),
         ("b.pdf", FileSpec::Pdf(1)),
@@ -410,7 +410,7 @@ fn a_locked_pdf_asks_for_its_password_and_is_not_reported_unreadable() {
 
 #[test]
 fn the_right_password_adds_the_document_and_asks_nothing_more() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[("locked.pdf", FileSpec::Locked("secret"))]);
     rig.act(|c| c.submit_password("secret"));
     assert_eq!(rig.core.documents().len(), 1);
@@ -421,7 +421,7 @@ fn the_right_password_adds_the_document_and_asks_nothing_more() {
 
 #[test]
 fn a_wrong_password_asks_again() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[("locked.pdf", FileSpec::Locked("secret"))]);
     rig.act(|c| c.submit_password("guess"));
     assert!(rig.core.documents().is_empty());
@@ -436,7 +436,7 @@ fn a_wrong_password_asks_again() {
 
 #[test]
 fn skipping_a_password_leaves_the_file_out_and_asks_about_the_next() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[
         ("one.pdf", FileSpec::Locked("one")),
         ("two.pdf", FileSpec::Locked("two")),
@@ -486,7 +486,7 @@ fn queued_files_are_added_in_the_order_they_came() {
 
 #[test]
 fn files_the_caller_could_not_try_are_reported_with_the_ones_that_fail() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.files.insert("report.docx".into(), FileSpec::Bad);
     rig.world.files.insert("b.pdf".into(), FileSpec::Pdf(1));
     rig.act(|c| {
@@ -505,7 +505,7 @@ fn files_the_caller_could_not_try_are_reported_with_the_ones_that_fail() {
 
 #[test]
 fn documents_can_be_moved_and_removed() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[
         ("a.pdf", FileSpec::Pdf(1)),
         ("b.pdf", FileSpec::Pdf(2)),
@@ -526,7 +526,7 @@ fn documents_can_be_moved_and_removed() {
 
 #[test]
 fn adding_files_is_set_until_the_last_work_is_done() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.core.begin_adding_files();
     assert!(rig.core.is_adding_files());
     rig.core.end_adding_files();
@@ -535,7 +535,7 @@ fn adding_files_is_set_until_the_last_work_is_done() {
 
 #[test]
 fn the_page_range_goes_with_the_last_document_only() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[("a.pdf", FileSpec::Pdf(2)), ("b.pdf", FileSpec::Pdf(2))]);
     rig.act(|c| c.set_page_range("1-3"));
     rig.act(|c| c.remove(0));
@@ -549,7 +549,7 @@ fn the_page_range_goes_with_the_last_document_only() {
 
 #[test]
 fn turning_a_file_turns_its_pages() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[("a.pdf", FileSpec::Pdf(2))]);
     assert!(rig.core.can_turn());
     rig.act(|c| c.turn(0, 1));
@@ -713,6 +713,7 @@ fn a_waiting_job_with_a_detail_shows_the_detail_instead_of_the_count() {
     let id = rig.job_id();
     rig.core.handle(Event::PassProgress {
         job_id: id,
+        pass: 0,
         status: JobStatus {
             state: JobState::Waiting,
             sides_done: 0,
@@ -734,6 +735,7 @@ fn can_cancel_job_is_false_once_the_printer_has_the_job_and_true_again_afterward
     let id = rig.job_id();
     rig.core.handle(Event::PassProgress {
         job_id: id,
+        pass: 0,
         status: JobStatus {
             state: JobState::Sending,
             sides_done: 1,
@@ -958,7 +960,7 @@ fn the_reload_card_counts_the_copies_the_printer_makes() {
 
 #[test]
 fn printing_the_backs_on_a_phone_keeps_them_for_a_restart() {
-    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    let mut rig = Rig::quiet_with(AppPlatform::Ios, Startup::default());
     rig.with_queue("Test Printer", true, false);
     rig.refresh();
     rig.edit(|s| {
@@ -1002,7 +1004,7 @@ fn two_sided(core: &Core) -> Option<bool> {
 }
 
 fn offline_then_back(platform: AppPlatform, states: &[QueueState]) -> Rig {
-    let mut rig = Rig::with(platform, Startup::default());
+    let mut rig = Rig::quiet_with(platform, Startup::default());
     rig.world.queues = vec![queue("HP LaserJet", true, states)];
     rig.refresh();
     assert!(rig.core.capabilities().is_none());
@@ -1031,7 +1033,7 @@ fn a_queue_that_gave_no_capabilities_is_asked_again_on_the_mac() {
 #[test]
 fn a_printer_that_stopped_answering_during_the_read_is_asked_again_on_the_phone() {
     // The row is idle when the read begins; the read comes back empty.
-    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    let mut rig = Rig::quiet_with(AppPlatform::Ios, Startup::default());
     rig.world.queues = vec![queue("HP LaserJet", true, &[])];
     rig.refresh();
     assert_eq!(rig.core.printers()[0].state, PrinterState::Idle);
@@ -1046,7 +1048,7 @@ fn a_printer_that_stopped_answering_during_the_read_is_asked_again_on_the_phone(
 
 #[test]
 fn going_back_to_a_printer_already_read_takes_its_own_capabilities() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.queues = vec![
         queue("A", true, &[]),
         queue("B", false, &[]),
@@ -1071,7 +1073,7 @@ fn going_back_to_a_printer_already_read_takes_its_own_capabilities() {
 
 #[test]
 fn a_printer_that_went_away_plans_again_with_the_one_that_takes_its_place() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.queues = vec![queue("A", true, &[]), queue("B", false, &[])];
     rig.world.capable.insert("A".into(), capabilities(false));
     rig.world.capable.insert("B".into(), capabilities(true));
@@ -1092,7 +1094,7 @@ fn a_printer_that_went_away_plans_again_with_the_one_that_takes_its_place() {
 
 #[test]
 fn every_error_shown_counts_even_when_it_is_the_same_as_the_last() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     let first = rig.core.errors_shown();
     assert_eq!(rig.core.error_detail_since(first), None);
 
@@ -1112,7 +1114,7 @@ fn every_error_shown_counts_even_when_it_is_the_same_as_the_last() {
 
 #[test]
 fn a_row_is_updated_in_place() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.refresh();
     assert_eq!(ids(&rig.core), ["demo"]);
     rig.act(|c| c.set_demo_out_of_paper(true));
@@ -1123,7 +1125,7 @@ fn a_row_is_updated_in_place() {
 
 #[test]
 fn the_system_and_network_lists_merge_into_one_row() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.world.services = vec![network_service("HP LaserJet Pro M404dn", &["192.168.1.20"])];
     rig.core.start_network();
@@ -1135,7 +1137,7 @@ fn the_system_and_network_lists_merge_into_one_row() {
 
 #[test]
 fn a_network_printer_without_a_queue_is_a_row_of_its_own_and_takes_its_state_from_what_it_says() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.services = vec![network_service("Network Printer", &["192.168.1.30"])];
     let caps = lazy_ipp::capabilities::Capabilities {
         name: "Network Printer".into(),
@@ -1164,7 +1166,7 @@ fn a_network_printer_without_a_queue_is_a_row_of_its_own_and_takes_its_state_fro
 
 #[test]
 fn a_printer_is_printed_to_at_the_address_that_answered_its_read() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.services = vec![network_service(
         "Network Printer",
         &["192.168.1.30", "192.168.1.31"],
@@ -1188,7 +1190,7 @@ fn a_printer_is_printed_to_at_the_address_that_answered_its_read() {
 
 fn certificate_rig() -> (Rig, lazy_ipp::trust::CertificateError) {
     use lazy_ipp::trust::Verdict;
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.world.services = vec![network_service("Network Printer", &["192.168.1.30"])];
     let cert = certificate(Verdict::Changed, "Network Printer");
     let mut check = answer(address("192.168.1.30"), None);
@@ -1269,7 +1271,7 @@ fn a_print_to_a_printer_whose_certificate_is_not_trusted_fails() {
 // MARK: Two sides decided by the printer
 
 fn rig_with_caps(platform: AppPlatform, duplex: bool) -> Rig {
-    let mut rig = Rig::with(platform, Startup::default());
+    let mut rig = Rig::quiet_with(platform, Startup::default());
     rig.with_queue("HP LaserJet", true, duplex);
     rig
 }
@@ -1358,7 +1360,7 @@ fn sides_the_user_changed_and_changed_back_before_the_printer_is_read_are_kept()
 
 #[test]
 fn a_document_picked_before_any_printer_is_listed_follows_the_printer_that_appears() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.act(|c| c.start_task(PrintTask::Document));
     rig.refresh();
     assert_eq!(rig.core.settings().sides, Sides::OneSided);
@@ -1397,7 +1399,7 @@ fn out_of_paper_on_the_demo_printer_shows_in_its_row() {
 // MARK: Backs waiting across a restart, and the check
 
 fn phone_manual() -> Rig {
-    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    let mut rig = Rig::quiet_with(AppPlatform::Ios, Startup::default());
     rig.with_queue("Test Printer", true, false);
     rig.refresh();
     rig.edit(|s| {
@@ -1481,7 +1483,7 @@ fn backs_waiting_keep_the_reverse_order_and_page_selection_across_a_restore() {
 
 #[test]
 fn print_is_off_when_the_even_pages_of_one_page_are_asked() {
-    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    let mut rig = Rig::quiet_with(AppPlatform::Ios, Startup::default());
     rig.with_queue("Test Printer", true, true);
     rig.refresh();
     rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
@@ -1603,7 +1605,7 @@ fn a_pass_stopped_by_the_system_leaves_the_backs_card_up_and_names_the_check() {
 
 #[test]
 fn an_unavailable_task_does_nothing() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.act(|c| c.start_task(PrintTask::ScanAndPrint));
     assert!(!rig.world.opened_scan);
     assert_eq!(rig.core.task(), None);
@@ -1624,7 +1626,7 @@ fn the_test_page_on_the_demo_printer_says_what_was_sent() {
 
 #[test]
 fn the_chosen_printer_is_remembered() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", false, true);
     rig.refresh();
     rig.act(|c| c.select_printer("system:HP LaserJet"));
@@ -1636,7 +1638,7 @@ fn the_chosen_printer_is_remembered() {
 
 #[test]
 fn every_file_that_cannot_be_read_is_named_and_a_long_list_is_cut() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.add(&[
         ("a.bad", FileSpec::Bad),
         ("b.bad", FileSpec::Bad),
@@ -1656,7 +1658,7 @@ fn every_file_that_cannot_be_read_is_named_and_a_long_list_is_cut() {
 
 #[test]
 fn the_default_standing_in_for_a_gone_printer_does_not_take_its_paper() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.with_queue("HP LaserJet", true, true);
     rig.with_queue("Brother", false, true);
     rig.refresh();
@@ -1673,7 +1675,7 @@ fn the_default_standing_in_for_a_gone_printer_does_not_take_its_paper() {
 
 #[test]
 fn a_text_document_is_laid_out_on_the_chosen_paper() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::quiet();
     rig.refresh();
     rig.edit(|s| s.paper_id = "letter".into());
     rig.add(&[("a.txt", FileSpec::Text), ("b.pdf", FileSpec::Pdf(1))]);

@@ -28,6 +28,8 @@ pub struct Startup {
 
 /// Where a batch of files is: the files, and what came back for each.
 pub(crate) struct Batch {
+    /// The paper the files were asked to be laid out on; text documents are on it until laid out again.
+    pub paper: lazyprint_layout::LayoutSize,
     pub paths: Vec<String>,
     pub also_not_added: Vec<(String, String)>,
     pub results: Vec<Option<Result<Loaded, LoadError>>>,
@@ -36,7 +38,7 @@ pub(crate) struct Batch {
 
 pub(crate) enum LoadPurpose {
     Batch(usize),
-    Unlock(String),
+    Unlock(String, lazyprint_layout::LayoutSize),
     Restore(usize),
 }
 
@@ -44,6 +46,7 @@ pub(crate) enum LoadPurpose {
 pub(crate) type QueuedFiles = (Vec<String>, Vec<(String, String)>);
 
 pub(crate) struct Restore {
+    pub paper: lazyprint_layout::LayoutSize,
     pub saved: crate::pending::PendingBacks,
     pub results: Vec<Option<Result<Loaded, LoadError>>>,
     pub paths: Vec<String>,
@@ -52,7 +55,8 @@ pub(crate) struct Restore {
 }
 
 pub(crate) struct ReadBatch {
-    pub pending: HashMap<String, Endpoint>,
+    /// The printers still to answer, with the request each was asked in.
+    pub pending: HashMap<String, (u64, Endpoint)>,
     pub answers: Vec<(String, Endpoint, AddressCheck)>,
     pub review: Option<String>,
     pub status: bool,
@@ -92,6 +96,10 @@ pub struct Core {
     pub(crate) caps_by_id: HashMap<String, Capabilities>,
     pub(crate) caps_asked: HashSet<String>,
     pub(crate) caps_loading: HashSet<String>,
+    /// Text documents asked to be laid out again, and the paper each was asked for.
+    pub(crate) relays: HashMap<u64, lazyprint_layout::LayoutSize>,
+    /// Every printer that has been listed since the app started.
+    pub(crate) seen_printers: HashSet<String>,
     pub(crate) ipp_reads: HashMap<String, AddressCheck>,
     pub(crate) printers_read: bool,
     pub(crate) printer_search_over: bool,
@@ -222,6 +230,8 @@ impl Core {
             caps_by_id: HashMap::new(),
             caps_asked: HashSet::new(),
             caps_loading: HashSet::new(),
+            relays: HashMap::new(),
+            seen_printers: HashSet::new(),
             ipp_reads: HashMap::new(),
             printers_read: false,
             printer_search_over: false,
@@ -250,7 +260,7 @@ impl Core {
             revision: 0,
             out: Vec::new(),
         };
-        if platform == AppPlatform::Ios && core.settings.printer_id.is_some() {
+        if core.settings.printer_id.is_some() {
             core.out.push(Effect::StartTimer {
                 timer: Timer::SearchOver,
                 millis: 15_000,
@@ -264,24 +274,46 @@ impl Core {
 
     /// The effects asked for since the last call, in order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        self.revision += 1;
         std::mem::take(&mut self.out)
     }
 
     /// Takes what the platform reports.
     pub fn handle(&mut self, event: Event) {
+        self.revision += 1;
         match event {
-            Event::QueuesRead(queues) => self.queues_read(queues),
+            Event::QueuesRead(queues) => self.queues_read(Some(queues)),
+            Event::QueuesFailed => self.queues_read(None),
             Event::CapabilitiesRead {
                 printer_id,
                 capabilities,
             } => self.capabilities_read(&printer_id, capabilities),
             Event::NetworkServices(services) => self.network_changed(services),
-            Event::NetworkRead { printer_id, check } => self.network_read(&printer_id, check),
+            Event::NetworkRead {
+                request,
+                printer_id,
+                check,
+            } => self.network_read(request, &printer_id, Some(check)),
+            Event::NetworkFailed {
+                request,
+                printer_id,
+            } => self.network_read(request, &printer_id, None),
             Event::FileLoaded { request, result } => self.file_loaded(request, result),
-            Event::Relaid { document, loaded } => self.relaid(document, loaded),
-            Event::PassProgress { job_id, status } => self.progress(&job_id, status),
-            Event::PassEnded { job_id, outcome } => self.pass_ended(&job_id, outcome),
+            Event::Relaid {
+                document,
+                paper,
+                loaded,
+            } => self.relaid(document, paper, Some(loaded)),
+            Event::RelayFailed { document, paper } => self.relaid(document, paper, None),
+            Event::PassProgress {
+                job_id,
+                pass,
+                status,
+            } => self.progress(&job_id, pass, status),
+            Event::PassEnded {
+                job_id,
+                pass,
+                outcome,
+            } => self.pass_ended(&job_id, pass, outcome),
             Event::BackgroundExpired { job_id } => self.background_expired(&job_id),
             Event::Timer(timer) => match timer {
                 Timer::NextPassword => self.ask_next_password(),
@@ -395,7 +427,10 @@ impl Core {
         self.manual.is_some()
     }
     pub fn is_adding_files(&self) -> bool {
-        self.adding_external > 0 || self.active_batch.is_some() || !self.batches.is_empty()
+        self.adding_external > 0
+            || self.active_batch.is_some()
+            || !self.batches.is_empty()
+            || !self.relays.is_empty()
     }
     pub fn page_count(&self) -> usize {
         self.documents.iter().map(|d| d.loaded.pages.len()).sum()
@@ -469,6 +504,7 @@ impl Core {
 
     /// An error bar for a failure that is not about a printer.
     pub fn show_error(&mut self, title: &str, message: &str) {
+        self.revision += 1;
         self.show_failure(title, message, None, false, false);
     }
 
@@ -482,10 +518,12 @@ impl Core {
     }
 
     pub fn dismiss_error(&mut self) {
+        self.revision += 1;
         self.error = None;
     }
 
     pub fn dismiss_sent(&mut self) {
+        self.revision += 1;
         self.sent_message = None;
     }
 
@@ -528,6 +566,7 @@ impl Core {
     /// about the last job go, what the printer in use should remember is kept, the plan is made again and the file is
     /// written shortly.
     pub fn set_settings(&mut self, mut settings: PrintSettings) {
+        self.revision += 1;
         settings.copies = clamp_copies(settings.copies);
         self.settings = settings;
         if !self.is_busy && self.manual.is_none() {
@@ -549,6 +588,7 @@ impl Core {
 
     /// The app may end: what is not saved yet is written now.
     pub fn flush_settings(&mut self) {
+        self.revision += 1;
         self.out.push(Effect::SaveSettings {
             json: settings_json(&self.settings),
             debounced: false,
@@ -588,6 +628,7 @@ impl Core {
     }
 
     pub fn start_task(&mut self, task: PrintTask) {
+        self.revision += 1;
         if self.task_availability(task).is_err() {
             return;
         }
@@ -614,9 +655,12 @@ impl Core {
 
     /// Leaves the task; the settings stay.
     pub fn clear_task(&mut self) {
+        self.revision += 1;
         self.task = None;
         self.sides_picked_blind = None;
-        self.settings.task_id = None;
+        let mut next = self.settings.clone();
+        next.task_id = None;
+        self.set_settings(next);
     }
 
     pub(crate) fn choose_sides_again(&mut self) {
@@ -647,6 +691,7 @@ impl Core {
     }
 
     pub fn save_preset(&mut self, name: &str, replace: bool) -> PresetNameCheck {
+        self.revision += 1;
         let check = check_preset_name(Some(name), &self.user_presets, None);
         if !(check == PresetNameCheck::Ok || (check == PresetNameCheck::Exists && replace)) {
             return check;
@@ -663,11 +708,14 @@ impl Core {
         self.save_presets();
         self.applied_preset = Some(preset.name);
         self.task = None;
-        self.settings.task_id = None;
+        let mut next = self.settings.clone();
+        next.task_id = None;
+        self.set_settings(next);
         PresetNameCheck::Ok
     }
 
     pub fn apply_preset(&mut self, name: &str) {
+        self.revision += 1;
         let Some(preset) = find_preset(&self.user_presets, name).cloned() else {
             return;
         };
@@ -680,6 +728,7 @@ impl Core {
     }
 
     pub fn rename_preset(&mut self, name: &str, new_name: &str) -> PresetNameCheck {
+        self.revision += 1;
         let Some(at) = self
             .user_presets
             .iter()
@@ -704,6 +753,7 @@ impl Core {
     }
 
     pub fn delete_preset(&mut self, name: &str) {
+        self.revision += 1;
         self.user_presets.retain(|p| !same_name(&p.name, name));
         self.save_presets();
         if self
@@ -790,21 +840,27 @@ impl Core {
         }
     }
 
+    /// Text documents that are not on the chosen paper are asked to be laid out on it. A document asked about
+    /// stays as it is until the answer for the paper now chosen comes; an older answer is dropped.
     fn relay_text(&mut self) {
         let paper = self.sheet_of(&self.settings.paper_id.clone());
-        let asks: Vec<Effect> = self
-            .documents
-            .iter()
-            .filter(|d| d.laid_on.is_some_and(|on| on != paper))
-            .map(|d| Effect::Relay {
-                document: d.id,
-                path: d.path.clone(),
-                paper,
-            })
-            .collect();
-        for document in self.documents.iter_mut().filter(|d| d.laid_on.is_some()) {
-            // Not asked again until the answer comes.
-            document.laid_on = Some(paper);
+        let ids: Vec<u64> = self.documents.iter().map(|d| d.id).collect();
+        self.relays.retain(|id, _| ids.contains(id));
+        let mut asks = Vec::new();
+        for document in &self.documents {
+            let Some(on) = document.laid_on else {
+                continue;
+            };
+            if on == paper {
+                self.relays.remove(&document.id);
+            } else if self.relays.get(&document.id) != Some(&paper) {
+                self.relays.insert(document.id, paper);
+                asks.push(Effect::Relay {
+                    document: document.id,
+                    path: document.path.clone(),
+                    paper,
+                });
+            }
         }
         self.out.extend(asks);
     }
@@ -834,11 +890,13 @@ impl Core {
     }
 
     pub fn set_page_range(&mut self, text: &str) {
+        self.revision += 1;
         self.page_range = text.into();
         self.replan();
     }
 
     pub fn set_preview_side(&mut self, side: usize) {
+        self.revision += 1;
         self.preview_side = side;
     }
 }

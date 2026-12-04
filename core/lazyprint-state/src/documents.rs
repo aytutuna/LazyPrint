@@ -14,6 +14,7 @@ impl Core {
     /// Opens files and adds their documents. While a job runs they wait and are added when it ends. `not_added` are
     /// files the caller could not even try, with the reason, reported with the ones that fail here.
     pub fn add_files(&mut self, paths: Vec<String>, not_added: Vec<(String, String)>) {
+        self.revision += 1;
         if self.is_busy || self.manual.is_some() {
             self.queued_files.push((paths, not_added));
             self.show_notice(text::FILES_QUEUED_TITLE, text::FILES_QUEUED);
@@ -23,7 +24,9 @@ impl Core {
     }
 
     fn queue_batch(&mut self, paths: Vec<String>, also_not_added: Vec<(String, String)>) {
+        let paper = self.sheet_of(&self.settings.paper_id.clone());
         self.batches.push_back(Batch {
+            paper,
             results: vec![None; paths.len()],
             requests: Vec::new(),
             paths,
@@ -43,6 +46,7 @@ impl Core {
                 continue;
             }
             let paper = self.sheet_of(&self.settings.paper_id.clone());
+            batch.paper = paper;
             for (index, path) in batch.paths.clone().into_iter().enumerate() {
                 let request = self.new_id();
                 batch.requests.push(request);
@@ -78,10 +82,12 @@ impl Core {
 
     /// The platform is copying or downloading files into the app; the Add files menus wait for it.
     pub fn begin_adding_files(&mut self) {
+        self.revision += 1;
         self.adding_external += 1;
     }
 
     pub fn end_adding_files(&mut self) {
+        self.revision += 1;
         self.adding_external = self.adding_external.saturating_sub(1);
     }
 
@@ -100,7 +106,7 @@ impl Core {
                     self.start_next_batch();
                 }
             }
-            Some(LoadPurpose::Unlock(path)) => self.unlocked(&path, result),
+            Some(LoadPurpose::Unlock(path, paper)) => self.unlocked(&path, paper, result),
             Some(LoadPurpose::Restore(index)) => {
                 if let Some(restore) = &mut self.restore {
                     restore.results[index] = Some(result);
@@ -111,15 +117,18 @@ impl Core {
         }
     }
 
-    fn make_document(&mut self, path: &str, loaded: Loaded) -> Document {
-        let laid_on = loaded
-            .relayable
-            .then(|| self.sheet_of(&self.settings.paper_id.clone()));
+    /// A text document is on the paper it was asked to be laid out on, which may not be the paper chosen by now.
+    fn make_document(
+        &mut self,
+        path: &str,
+        paper: lazyprint_layout::LayoutSize,
+        loaded: Loaded,
+    ) -> Document {
         Document {
             id: self.new_id(),
             path: path.into(),
             loaded: loaded.document,
-            laid_on,
+            laid_on: loaded.relayable.then_some(paper),
         }
     }
 
@@ -129,7 +138,7 @@ impl Core {
         for (path, result) in batch.paths.iter().zip(batch.results) {
             match result {
                 Some(Ok(loaded)) => {
-                    let document = self.make_document(path, loaded);
+                    let document = self.make_document(path, batch.paper, loaded);
                     self.documents.push(document);
                 }
                 Some(Err(LoadError::Locked)) => locked.push(path.clone()),
@@ -153,6 +162,7 @@ impl Core {
 
     /// The first three files that were not added, one to a line, and how many more there were.
     pub fn report_not_added(&mut self, failed: &[(String, String)]) {
+        self.revision += 1;
         let shown = 3;
         let mut lines: Vec<String> = failed
             .iter()
@@ -167,6 +177,7 @@ impl Core {
 
     /// Files that never arrived, by name.
     pub fn report_unreadable(&mut self, names: &[&str]) {
+        self.revision += 1;
         let failed: Vec<(String, String)> = names
             .iter()
             .map(|n| (n.to_string(), text::UNREADABLE.to_string()))
@@ -190,14 +201,15 @@ impl Core {
 
     /// The password typed for the first locked file.
     pub fn submit_password(&mut self, password: &str) {
+        self.revision += 1;
         let Some(path) = self.locked_files.first().cloned() else {
             return;
         };
         self.password_request = None;
         let request = self.new_id();
-        self.loads
-            .insert(request, LoadPurpose::Unlock(path.clone()));
         let paper = self.sheet_of(&self.settings.paper_id.clone());
+        self.loads
+            .insert(request, LoadPurpose::Unlock(path.clone(), paper));
         self.out.push(Effect::LoadFile {
             request,
             path,
@@ -206,11 +218,16 @@ impl Core {
         });
     }
 
-    fn unlocked(&mut self, path: &str, result: Result<Loaded, LoadError>) {
+    fn unlocked(
+        &mut self,
+        path: &str,
+        paper: lazyprint_layout::LayoutSize,
+        result: Result<Loaded, LoadError>,
+    ) {
         self.password_request = None;
         match result {
             Ok(loaded) => {
-                let document = self.make_document(path, loaded);
+                let document = self.make_document(path, paper, loaded);
                 self.locked_files.retain(|p| p != path);
                 self.documents.push(document);
                 self.replan();
@@ -232,6 +249,7 @@ impl Core {
 
     /// The file is left out; the next question waits for the note about it to go away.
     pub fn skip_password(&mut self) {
+        self.revision += 1;
         if self.locked_files.is_empty() {
             return;
         }
@@ -247,6 +265,7 @@ impl Core {
     // MARK: Order and turning
 
     pub fn remove(&mut self, index: usize) {
+        self.revision += 1;
         if self.is_busy || index >= self.documents.len() {
             return;
         }
@@ -259,6 +278,7 @@ impl Core {
 
     /// Moves a document up (negative) or down in the list.
     pub fn move_document(&mut self, index: usize, offset: i32) {
+        self.revision += 1;
         let target = index as i64 + i64::from(offset);
         if self.is_busy
             || index >= self.documents.len()
@@ -306,6 +326,7 @@ impl Core {
 
     /// Turns a whole file a quarter turn clockwise (negative: anticlockwise).
     pub fn turn(&mut self, index: usize, quarter: i32) {
+        self.revision += 1;
         if !self.can_turn() || index >= self.documents.len() {
             return;
         }
@@ -316,6 +337,7 @@ impl Core {
 
     /// Turns the pages shown on `sides`, and stays on the side that holds the first of them.
     pub fn turn_pages(&mut self, sides: &[usize], quarter: i32) {
+        self.revision += 1;
         let pages: Vec<(usize, usize)> = self
             .pages_on(sides)
             .into_iter()
@@ -350,15 +372,51 @@ impl Core {
         }
     }
 
-    pub(crate) fn relaid(&mut self, document: u64, loaded: Loaded) {
-        if let Some(found) = self.documents.iter_mut().find(|d| d.id == document) {
-            let turns = std::mem::take(&mut found.loaded.turns);
-            found.loaded = loaded.document;
-            if turns.len() == found.loaded.pages.len() {
-                found.loaded.turns = turns;
-            }
-            self.replan();
+    /// A layout came back. It counts only if it is for the paper the document was last asked about; an older answer,
+    /// or one for a document that has gone, is dropped. Another paper chosen meanwhile is asked for again.
+    pub(crate) fn relaid(
+        &mut self,
+        document: u64,
+        paper: lazyprint_layout::LayoutSize,
+        loaded: Option<Loaded>,
+    ) {
+        if self.relays.get(&document) != Some(&paper) {
+            return;
         }
+        self.relays.remove(&document);
+        let Some(found) = self.documents.iter_mut().find(|d| d.id == document) else {
+            return;
+        };
+        found.laid_on = Some(paper);
+        match loaded {
+            Some(loaded) => {
+                let turns = std::mem::take(&mut found.loaded.turns);
+                found.loaded = loaded.document;
+                if turns.len() == found.loaded.pages.len() {
+                    found.loaded.turns = turns;
+                }
+            }
+            None => {
+                let name = found.loaded.name.clone();
+                self.show_error(
+                    "Not laid out",
+                    &format!("{name} could not be set on the new paper."),
+                );
+            }
+        }
+        self.replan();
+    }
+
+    /// Stops opening the files being opened now; the files are not added. Files queued behind them go on.
+    pub fn cancel_load(&mut self) {
+        self.revision += 1;
+        let Some(batch) = self.active_batch.take() else {
+            return;
+        };
+        for request in batch.requests {
+            self.loads.remove(&request);
+        }
+        self.start_next_batch();
     }
 
     // MARK: Backs kept from the last run
@@ -370,6 +428,7 @@ impl Core {
     /// At launch: the card for a job whose backs were waiting when the app ended, if its files are still there and
     /// its printer turns up. The backs are always the next pass; a check sheet in between starts over.
     pub fn restore_backs(&mut self) {
+        self.revision += 1;
         if self.manual.is_some() || self.is_busy || self.restore.is_some() {
             return;
         }
@@ -382,6 +441,7 @@ impl Core {
         }
         let paper = self.sheet_of(&saved.settings.paper_id);
         let mut restore = Restore {
+            paper,
             results: vec![None; saved.paths.len()],
             paths: saved.paths.clone(),
             saved,
@@ -455,11 +515,24 @@ impl Core {
         let mut settings = restore.saved.settings.clone();
         settings.page_selection = restore.saved.page_selection;
         settings.reverse_order = restore.saved.reverse_order;
-        let paper = self.sheet_of(&settings.paper_id);
+        let paper = restore.paper;
+        let saved_turns: std::collections::HashMap<String, Vec<u8>> = restore
+            .saved
+            .paths
+            .iter()
+            .cloned()
+            .zip(restore.saved.turns.iter().cloned())
+            .collect();
         let documents: Vec<Document> = opened
             .into_iter()
             .map(|(path, loaded)| {
                 let laid_on = loaded.relayable.then_some(paper);
+                let mut loaded = loaded;
+                if let Some(turns) = saved_turns.get(&path)
+                    && turns.len() == loaded.document.pages.len()
+                {
+                    loaded.document.turns = turns.clone();
+                }
                 Document {
                     id: self.new_id(),
                     path,

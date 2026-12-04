@@ -66,11 +66,16 @@ impl Core {
             .or_else(|| self.printers.iter().find(|p| p.route != PrinterRoute::Demo))
     }
 
-    /// The chosen printer on the iPhone when it is not listed: it stays the chosen one until it is found or another is
-    /// picked.
+    /// The chosen printer when it is not listed: it stays the chosen one until it is found or another is picked, and
+    /// nothing is printed to the default printer meanwhile. On the iPhone that holds whenever it is not listed; on
+    /// Windows and the Mac only until it has been listed once, since a printer that was there and went away is
+    /// replaced by the default.
     pub(crate) fn missing_printer(&self) -> Option<String> {
         let id = self.settings.printer_id.as_ref()?;
-        if self.platform != AppPlatform::Ios || self.printers.iter().any(|p| &p.id == id) {
+        if self.printers.iter().any(|p| &p.id == id) {
+            return None;
+        }
+        if self.platform != AppPlatform::Ios && self.seen_printers.contains(id) {
             return None;
         }
         Some(
@@ -98,6 +103,7 @@ impl Core {
     /// Reads the system's queues again and rebuilds the list when something changed. A call that comes while a read
     /// runs does not wait for it, but the read is run once more when it ends.
     pub fn refresh_printers(&mut self) {
+        self.revision += 1;
         if self.refreshing {
             self.refresh_again = true;
             return;
@@ -106,12 +112,15 @@ impl Core {
         self.out.push(Effect::ReadQueues);
     }
 
-    pub(crate) fn queues_read(&mut self, queues: Vec<SystemQueue>) {
+    /// The queues as read; none when the read failed, which leaves the last list as it was.
+    pub(crate) fn queues_read(&mut self, queues: Option<Vec<SystemQueue>>) {
         if !self.refreshing {
             return;
         }
-        self.queues = queues;
-        self.printers_read = true;
+        if let Some(queues) = queues {
+            self.queues = queues;
+            self.printers_read = true;
+        }
         self.rebuild_printers();
         if self
             .printers
@@ -127,6 +136,7 @@ impl Core {
         }
         self.refreshing = false;
         self.load_capabilities();
+        self.finish_restore(false);
     }
 
     /// The rows from the queues and the network printers read last, with the demo printer as it is now.
@@ -139,6 +149,7 @@ impl Core {
             return;
         }
         let ids: HashSet<String> = merged.iter().map(|p| p.id.clone()).collect();
+        self.seen_printers.extend(ids.iter().cloned());
         self.printers = merged;
         self.caps_by_id.retain(|id, _| ids.contains(id));
         self.caps_asked.retain(|id| ids.contains(id));
@@ -223,6 +234,10 @@ impl Core {
 
     pub(crate) fn capabilities_read(&mut self, printer_id: &str, read: Option<Capabilities>) {
         self.caps_loading.remove(printer_id);
+        // A printer that has gone from the list since it was asked is of no use.
+        if !self.printers.iter().any(|p| p.id == printer_id) {
+            return;
+        }
         // A printer that gave no answer is asked again: it may have been asleep, or gone out of range.
         if let Some(mut read) = read {
             self.caps_asked.insert(printer_id.to_string());
@@ -237,10 +252,12 @@ impl Core {
         }
         self.sync_capabilities();
         self.replan();
+        self.finish_restore(false);
     }
 
     /// The demo printer's switch for two-sided; the tasks that need it see the change at once.
     pub fn set_demo_duplex(&mut self, on: bool) {
+        self.revision += 1;
         self.demo_duplex = on;
         self.caps_by_id.remove(DEMO_ID);
         self.caps_asked.remove(DEMO_ID);
@@ -248,6 +265,7 @@ impl Core {
     }
 
     pub fn set_demo_out_of_paper(&mut self, on: bool) {
+        self.revision += 1;
         self.demo_out_of_paper = on;
         self.rebuild_printers();
     }
@@ -259,6 +277,7 @@ impl Core {
     /// Uses the printer for the next job; the choice is kept in the settings. A certificate of the printer that was
     /// refused is asked about now, since the user just chose it.
     pub fn select_printer(&mut self, id: &str) {
+        self.revision += 1;
         if self.settings.printer_id.as_deref() == Some(id) {
             return;
         }
@@ -270,7 +289,15 @@ impl Core {
             .iter()
             .find(|p| p.id == id)
             .map(|p| p.name.clone());
-        if let Some(kept) = self.printer_prefs.get(id).cloned() {
+        // A preset in use sets every option it holds, so what the printer remembers fills in nothing.
+        let preset_in_use = self
+            .applied_preset
+            .as_deref()
+            .and_then(|name| lazyprint_settings::find_preset(&self.user_presets, name))
+            .is_some_and(|p| lazyprint_settings::preset_matches(p, &self.settings));
+        if let Some(kept) = self.printer_prefs.get(id).cloned()
+            && !preset_in_use
+        {
             kept.apply_to(&mut next);
             if kept.sides.is_some() {
                 self.sides_picked_blind = None;
@@ -326,6 +353,7 @@ impl Core {
 
     /// Starts the search for network printers; the list follows it.
     pub fn start_network(&mut self) {
+        self.revision += 1;
         self.out.push(Effect::StartNetwork);
     }
 
@@ -360,6 +388,7 @@ impl Core {
     /// Asks the network printers, and the system queues that point at one, for their state, problems and supplies.
     /// `only_new` asks only the ones not asked yet.
     pub fn refresh_network_status(&mut self, only_new: bool) {
+        self.revision += 1;
         if self.status_reading {
             return;
         }
@@ -387,11 +416,13 @@ impl Core {
                 .find(|p| p.id == id)
                 .and_then(|p| p.ipp_endpoint.clone())
             {
+                let request = self.new_id();
                 self.out.push(Effect::ReadNetwork {
+                    request,
                     printer_id: id.clone(),
                     endpoint: endpoint.clone(),
                 });
-                pending.insert(id, endpoint);
+                pending.insert(id, (request, endpoint));
             }
         }
         if pending.is_empty() {
@@ -408,19 +439,32 @@ impl Core {
         });
     }
 
-    pub(crate) fn network_read(&mut self, printer_id: &str, check: AddressCheck) {
-        let Some(at) = self
-            .reads
-            .iter()
-            .position(|b| b.pending.contains_key(printer_id))
-        else {
+    /// What a network printer answered; none when the read could not be done, which counts as no answer from it.
+    /// An answer to a request that is not waiting any more is dropped.
+    pub(crate) fn network_read(
+        &mut self,
+        request: u64,
+        printer_id: &str,
+        check: Option<AddressCheck>,
+    ) {
+        let Some(at) = self.reads.iter().position(|b| {
+            b.pending
+                .get(printer_id)
+                .is_some_and(|(r, _)| *r == request)
+        }) else {
             return;
         };
         let batch = &mut self.reads[at];
-        let endpoint = batch
+        let (_, endpoint) = batch
             .pending
             .remove(printer_id)
             .expect("pending was checked");
+        let check = check.unwrap_or_else(|| AddressCheck {
+            address: endpoint.addresses[0].clone(),
+            capabilities: None,
+            certificate: None,
+            error: Some("it did not answer in time".into()),
+        });
         batch
             .answers
             .push((printer_id.to_string(), endpoint, check));
@@ -464,6 +508,7 @@ impl Core {
         self.rebuild_printers();
         self.sync_capabilities();
         self.replan();
+        self.finish_restore(false);
         if batch.status {
             self.status_reading = false;
             if dropped {
@@ -489,6 +534,14 @@ impl Core {
     /// A refused certificate of the printer is shown to the user, who may trust it; the printer is then asked again.
     /// Only a printer the user just chose or printed to comes here, never a background read.
     fn review_certificate(&mut self, printer_id: &str) {
+        // A job waiting on its own question keeps it; a review of another printer would take its place.
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.awaiting_certificate.is_some())
+        {
+            return;
+        }
         let Some(certificate) = self
             .ipp_reads
             .get(printer_id)
@@ -516,6 +569,7 @@ impl Core {
     /// The user trusts the certificate the alert asks about: it is pinned, and the job that waited goes on or the
     /// printer is asked again.
     pub fn trust_certificate(&mut self) {
+        self.revision += 1;
         let Some(request) = self.certificate_request.take() else {
             return;
         };
@@ -535,6 +589,7 @@ impl Core {
 
     /// The user does not trust it.
     pub fn decline_certificate(&mut self) {
+        self.revision += 1;
         self.certificate_request = None;
         self.certificate_printer = None;
         self.certificate_wait_ends(false);
@@ -542,6 +597,7 @@ impl Core {
 
     /// Lists a printer added by address, and uses it for the next job.
     pub fn select_added(&mut self, address: &PrinterAddress) {
+        self.revision += 1;
         let found = self
             .printers
             .iter()

@@ -3,6 +3,7 @@
 use lazy_ipp::address::PrinterAddress;
 use lazy_ipp::capabilities::Capabilities;
 use lazy_ipp::endpoint::Service;
+use lazy_ipp::problems::Problem;
 use lazyprint_jobs::{DocumentKind, JobState, LoadedDocument};
 use lazyprint_layout::LayoutSize;
 use lazyprint_settings::AppPlatform;
@@ -45,6 +46,18 @@ pub struct World {
     pub saved_prefs: Option<String>,
     pub services: Vec<Service>,
     pub net_answers: HashMap<String, AddressCheck>,
+    pub saved_settings_json: Option<String>,
+    pub saved_presets: Option<String>,
+    /// The demo flags each pass was sent with.
+    pub demo_flags: Vec<(bool, bool)>,
+    pub queues_fail: bool,
+    pub net_fail: bool,
+    pub hold_loads: bool,
+    pub held_loads: Vec<Effect>,
+    pub hold_relays: bool,
+    pub relay_fail: bool,
+    pub relays: Vec<(u64, LayoutSize)>,
+    pub net_requests: usize,
 }
 
 pub fn pdf_pages(name: &str, pages: usize) -> LoadedDocument {
@@ -53,6 +66,24 @@ pub fn pdf_pages(name: &str, pages: usize) -> LoadedDocument {
         DocumentKind::Pdf { encrypted: false },
         vec![LETTER; pages],
     )
+}
+
+pub fn relaid(document: u64, path: &str, paper: LayoutSize, fail: bool) -> Event {
+    if fail {
+        return Event::RelayFailed { document, paper };
+    }
+    Event::Relaid {
+        document,
+        paper,
+        loaded: Loaded {
+            document: LoadedDocument::new(
+                &file_name(path),
+                DocumentKind::Pdf { encrypted: false },
+                vec![paper; 8],
+            ),
+            relayable: true,
+        },
+    }
 }
 
 fn file_name(path: &str) -> String {
@@ -92,6 +123,28 @@ impl World {
     }
 }
 
+impl World {
+    pub fn answer_load(&self, effect: &Effect) -> Event {
+        let Effect::LoadFile {
+            request,
+            path,
+            password,
+            paper,
+        } = effect
+        else {
+            panic!("not a load");
+        };
+        let result = match self.load(path, password.as_deref(), *paper) {
+            Event2::Ok(l) => Ok(l),
+            Event2::Err(e) => Err(e),
+        };
+        Event::FileLoaded {
+            request: *request,
+            result,
+        }
+    }
+}
+
 enum Event2 {
     Ok(Loaded),
     Err(LoadError),
@@ -103,7 +156,11 @@ impl Platform for World {
         match effect {
             Effect::ReadQueues => {
                 self.queue_reads += 1;
-                vec![Event::QueuesRead(self.queues.clone())]
+                if self.queues_fail {
+                    vec![Event::QueuesFailed]
+                } else {
+                    vec![Event::QueuesRead(self.queues.clone())]
+                }
             }
             Effect::ReadCapabilities { printer_id, queue } => {
                 self.capability_reads += 1;
@@ -112,34 +169,31 @@ impl Platform for World {
                     capabilities: self.capable.get(&queue).cloned(),
                 }]
             }
-            Effect::LoadFile {
-                request,
-                path,
-                password,
-                paper,
-            } => {
-                let result = match self.load(&path, password.as_deref(), paper) {
-                    Event2::Ok(l) => Ok(l),
-                    Event2::Err(e) => Err(e),
-                };
-                vec![Event::FileLoaded { request, result }]
+            Effect::LoadFile { .. } => {
+                if self.hold_loads {
+                    self.held_loads.push(effect);
+                    return Vec::new();
+                }
+                vec![self.answer_load(&effect)]
             }
             Effect::Relay {
                 document,
-                path: _,
+                path,
                 paper,
-            } => vec![Event::Relaid {
-                document,
-                loaded: Loaded {
-                    document: LoadedDocument::new(
-                        "Notes.txt",
-                        DocumentKind::Pdf { encrypted: false },
-                        vec![paper; 8],
-                    ),
-                    relayable: true,
-                },
-            }],
-            Effect::SendPass { job, pass } => {
+            } => {
+                self.relays.push((document, paper));
+                if self.hold_relays {
+                    return Vec::new();
+                }
+                vec![relaid(document, &path, paper, self.relay_fail)]
+            }
+            Effect::SendPass {
+                job,
+                pass,
+                demo_out_of_paper,
+                demo_duplex,
+            } => {
+                self.demo_flags.push((demo_out_of_paper, demo_duplex));
                 self.passes.push(((*job).clone(), pass));
                 if self.hold_passes {
                     return Vec::new();
@@ -150,19 +204,27 @@ impl Platform for World {
                     .iter()
                     .map(|s| Event::PassProgress {
                         job_id: id.clone(),
+                        pass,
                         status: s.clone(),
                     })
                     .collect();
+                let demo_stops = job.printer.route == PrinterRoute::Demo && demo_out_of_paper;
                 events.push(Event::PassEnded {
                     job_id: id,
-                    outcome: match &self.failure {
-                        Some(e) => PassOutcome::Failed(e.clone()),
-                        None => PassOutcome::Done,
+                    pass,
+                    outcome: match (&self.failure, demo_stops) {
+                        (Some(e), _) => PassOutcome::Failed(e.clone()),
+                        (None, true) => PassOutcome::Failed(PassError::Problem(Problem {
+                            title: "Out of paper".into(),
+                            advice: "Add paper to the Demo Printer, then print again.".into(),
+                            is_error: true,
+                        })),
+                        (None, false) => PassOutcome::Done,
                     },
                 });
                 events
             }
-            Effect::CancelPass { job_id } => {
+            Effect::CancelPass { job_id, .. } => {
                 self.cancels.push(job_id);
                 Vec::new()
             }
@@ -176,9 +238,17 @@ impl Platform for World {
             }
             Effect::StartNetwork => vec![Event::NetworkServices(self.services.clone())],
             Effect::ReadNetwork {
+                request,
                 printer_id,
                 endpoint,
             } => {
+                self.net_requests += 1;
+                if self.net_fail {
+                    return vec![Event::NetworkFailed {
+                        request,
+                        printer_id,
+                    }];
+                }
                 let check = self
                     .net_answers
                     .get(&endpoint.name)
@@ -189,10 +259,19 @@ impl Platform for World {
                         certificate: None,
                         error: Some("it did not answer in time".into()),
                     });
-                vec![Event::NetworkRead { printer_id, check }]
+                vec![Event::NetworkRead {
+                    request,
+                    printer_id,
+                    check,
+                }]
             }
-            Effect::SaveSettings { .. } => {
+            Effect::SavePresets { json } => {
+                self.saved_presets = Some(json);
+                Vec::new()
+            }
+            Effect::SaveSettings { json, .. } => {
                 self.saved_settings += 1;
+                self.saved_settings_json = Some(json);
                 Vec::new()
             }
             Effect::SavePrinterPrefs { json } => {
@@ -247,9 +326,14 @@ pub fn capabilities(duplex: bool) -> Capabilities {
 }
 
 impl Rig {
-    /// A first run, left in no task.
+    /// A first run: the app starts in the document task.
     pub fn new() -> Rig {
         Rig::with(AppPlatform::Mac, Startup::default())
+    }
+
+    /// A first run that has left its task, as most tests want.
+    pub fn quiet() -> Rig {
+        Rig::quiet_with(AppPlatform::Mac, Startup::default())
     }
 
     pub fn with(platform: AppPlatform, mut startup: Startup) -> Rig {
@@ -260,6 +344,11 @@ impl Rig {
             world: World::default(),
         };
         rig.settle();
+        rig
+    }
+
+    pub fn quiet_with(platform: AppPlatform, startup: Startup) -> Rig {
+        let mut rig = Rig::with(platform, startup);
         rig.core.clear_task();
         rig.settle();
         rig
@@ -267,16 +356,17 @@ impl Rig {
 
     /// The app ended and started again on the files it kept.
     pub fn restart(&mut self, platform: AppPlatform) {
-        let json = self.world.saved_backs.last().cloned().flatten();
-        self.core = Core::new(Startup {
-            platform: Some(platform),
-            region: Some("US".into()),
-            pending_backs_json: json,
-            printers_json: self.world.saved_prefs.clone(),
-            ..Startup::default()
-        });
-        self.settle();
-        self.core.clear_task();
+        self.restart_with(platform, Startup::default());
+    }
+
+    pub fn restart_with(&mut self, platform: AppPlatform, mut startup: Startup) {
+        startup.platform = Some(platform);
+        startup.region = Some("US".into());
+        startup.pending_backs_json = self.world.saved_backs.last().cloned().flatten();
+        startup.printers_json = self.world.saved_prefs.clone();
+        startup.settings_json = self.world.saved_settings_json.clone();
+        startup.presets_json = self.world.saved_presets.clone();
+        self.core = Core::new(startup);
         self.settle();
     }
 
@@ -308,7 +398,7 @@ impl Rig {
 
     /// A queue that prints both sides, chosen, with `pages` letter pages added.
     pub fn printing(pages: usize) -> Rig {
-        let mut rig = Rig::new();
+        let mut rig = Rig::quiet();
         rig.with_queue("Test Printer", true, true);
         rig.refresh();
         rig.add(&[("a.pdf", FileSpec::Pdf(pages))]);
@@ -317,7 +407,7 @@ impl Rig {
 
     /// A queue that prints one side only, with three pages and two-sided asked for: two sheets by hand.
     pub fn manual() -> Rig {
-        let mut rig = Rig::new();
+        let mut rig = Rig::quiet();
         rig.with_queue("Test Printer", true, false);
         rig.refresh();
         let mut settings = rig.core.settings().clone();
@@ -329,7 +419,7 @@ impl Rig {
     }
 
     pub fn demo() -> Rig {
-        let mut rig = Rig::new();
+        let mut rig = Rig::quiet();
         rig.refresh();
         rig.act(|c| c.select_printer("demo"));
         rig
@@ -345,6 +435,10 @@ impl Rig {
         &self.world.passes.last().expect("a pass was sent").0
     }
 
+    pub fn pass_index(&self) -> usize {
+        self.world.passes.last().expect("a pass was sent").1
+    }
+
     pub fn job_id(&self) -> String {
         self.last_job().id.clone()
     }
@@ -352,8 +446,10 @@ impl Rig {
     /// The printer's report about the running pass, as the platform would send it.
     pub fn report(&mut self, state: JobState, sides_done: usize) {
         let id = self.job_id();
+        let pass = self.pass_index();
         self.core.handle(Event::PassProgress {
             job_id: id,
+            pass,
             status: JobStatus::new(state, sides_done),
         });
         self.settle();
@@ -361,8 +457,10 @@ impl Rig {
 
     pub fn end_pass(&mut self, outcome: PassOutcome) {
         let id = self.job_id();
+        let pass = self.pass_index();
         self.core.handle(Event::PassEnded {
             job_id: id,
+            pass,
             outcome,
         });
         self.settle();

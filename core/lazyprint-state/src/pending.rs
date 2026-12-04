@@ -12,6 +12,8 @@ pub struct PendingBacks {
     pub page_selection: PageSelection,
     pub reverse_order: bool,
     pub paths: Vec<String>,
+    /// The quarter turns of each file's pages, in the order of `paths`.
+    pub turns: Vec<Vec<u8>>,
 }
 
 impl PendingBacks {
@@ -23,6 +25,7 @@ impl PendingBacks {
             "pageSelection": serde_json::to_value(self.page_selection).unwrap_or(Value::Null),
             "reverseOrder": self.reverse_order,
             "paths": self.paths,
+            "turns": self.turns,
         })
         .to_string()
     }
@@ -45,6 +48,10 @@ impl PendingBacks {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             paths: serde_json::from_value(object.get("paths")?.clone()).ok()?,
+            turns: object
+                .get("turns")
+                .and_then(|t| serde_json::from_value(t.clone()).ok())
+                .unwrap_or_default(),
         })
     }
 }

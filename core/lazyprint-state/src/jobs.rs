@@ -296,6 +296,7 @@ impl Core {
     }
 
     pub fn print(&mut self) {
+        self.revision += 1;
         let Some(printer) = self.selected_printer().cloned() else {
             return;
         };
@@ -422,6 +423,8 @@ impl Core {
         self.out.push(Effect::SendPass {
             job: Box::new(job.clone()),
             pass,
+            demo_out_of_paper: self.demo_out_of_paper,
+            demo_duplex: self.demo_duplex,
         });
         self.out.push(Effect::BeginBackground {
             job_id: job.id.clone(),
@@ -445,14 +448,31 @@ impl Core {
         };
         run.timed_out = true;
         run.cancel_requested = true;
+        // A job waiting on the answer about a certificate has no pass running: the wait ends as a no.
+        if run.awaiting_certificate.is_some() {
+            self.certificate_request = None;
+            self.certificate_printer = None;
+            self.certificate_wait_ends(false);
+            return;
+        }
+        let pass = run.pass;
         self.out.push(Effect::CancelPass {
             job_id: job_id.into(),
+            pass,
         });
     }
 
     /// What the printer says of the pass while it runs. A report that comes after the pass has ended is dropped.
-    pub(crate) fn progress(&mut self, job_id: &str, status: JobStatus) {
+    pub(crate) fn progress(&mut self, job_id: &str, pass: usize, status: JobStatus) {
         if self.canceling {
+            return;
+        }
+        // A report of another pass of the job, say the fronts' after the backs were sent, is old.
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.job.id == job_id && r.pass != pass)
+        {
             return;
         }
         let running = self.run.as_ref().is_some_and(|r| r.job.id == job_id);
@@ -484,8 +504,12 @@ impl Core {
         };
     }
 
-    pub(crate) fn pass_ended(&mut self, job_id: &str, outcome: PassOutcome) {
-        if !self.run.as_ref().is_some_and(|r| r.job.id == job_id) {
+    pub(crate) fn pass_ended(&mut self, job_id: &str, pass: usize, outcome: PassOutcome) {
+        if !self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.job.id == job_id && r.pass == pass)
+        {
             return;
         }
         let mut run = self.run.take().expect("the run was checked");
@@ -638,11 +662,14 @@ impl Core {
             self.out.push(Effect::SendPass {
                 job: Box::new(job),
                 pass,
+                demo_out_of_paper: self.demo_out_of_paper,
+                demo_duplex: self.demo_duplex,
             });
         } else {
-            let id = run.job.id.clone();
+            let (id, pass) = (run.job.id.clone(), run.pass);
             self.pass_ended(
                 &id,
+                pass,
                 PassOutcome::Failed(PassError::Certificate(certificate)),
             );
         }
@@ -653,6 +680,7 @@ impl Core {
 
     /// Stops the job being printed; the printer keeps what it already took.
     pub fn cancel_running_job(&mut self) {
+        self.revision += 1;
         if let Some(id) = self.run.as_ref().map(|r| r.job.id.clone()) {
             self.stop_job(&id);
         }
@@ -660,6 +688,7 @@ impl Core {
 
     /// The Jobs tab's Cancel for a job still going.
     pub fn cancel_job(&mut self, id: &str) {
+        self.revision += 1;
         if self.run.as_ref().is_some_and(|r| r.job.id == id) {
             self.stop_job(id);
         }
@@ -676,6 +705,9 @@ impl Core {
             .as_ref()
             .is_some_and(|r| r.awaiting_certificate.is_some())
         {
+            if let Some(run) = self.run.as_mut() {
+                run.cancel_requested = true;
+            }
             self.certificate_request = None;
             self.certificate_printer = None;
             self.certificate_wait_ends(false);
@@ -686,7 +718,11 @@ impl Core {
         };
         self.canceling = true;
         run.cancel_requested = true;
-        self.out.push(Effect::CancelPass { job_id: id.into() });
+        let pass = run.pass;
+        self.out.push(Effect::CancelPass {
+            job_id: id.into(),
+            pass,
+        });
         if let Some(record) = self.jobs.iter().find(|r| r.id == id)
             && record.state != JobState::Canceled
         {
@@ -699,6 +735,7 @@ impl Core {
     /// The Jobs tab's Print again: the job is planned once more from what it was made of, with what is known of the
     /// printer now.
     pub fn print_again(&mut self, record_id: &str) {
+        self.revision += 1;
         if self.is_busy || self.manual.is_some() {
             return;
         }
@@ -747,12 +784,15 @@ impl Core {
 
     /// The test page goes straight to the printer in use.
     pub fn print_test_page(&mut self) {
+        self.revision += 1;
         let Some(printer) = self.selected_printer().cloned() else {
             return;
         };
         if self.is_busy || self.manual.is_some() {
             return;
         }
+        // The sheet is drawn from the paper and margins alone, so a test page is the same whatever else is set; the job
+        // still carries every setting, so the platform picks the tray and paper type the user chose.
         let settings = item_settings(&self.settings);
         let jp = self.job_printer_of(Some(&printer), self.capabilities.as_ref());
         let area = JobContext {
@@ -769,6 +809,32 @@ impl Core {
             area,
             announce: true,
         });
+    }
+
+    /// The job the plan stands for as it is now, for saving as a PDF instead of printing. It is made for the printer
+    /// in use, or the demo printer when none is, and is not recorded in the Jobs tab.
+    pub fn current_sheet_job(&mut self) -> Option<SheetJob> {
+        self.revision += 1;
+        self.job_plan.as_ref()?;
+        let printer = self
+            .selected_printer()
+            .or_else(|| self.printers.iter().find(|p| p.route == PrinterRoute::Demo))?
+            .clone();
+        let names: Vec<&str> = self
+            .documents
+            .iter()
+            .map(|d| d.loaded.name.as_str())
+            .collect();
+        let inputs = JobInputs {
+            printer,
+            capabilities: self.capabilities.clone(),
+            settings: self.settings.clone(),
+            range: self.page_range_indexes(),
+            name: text::job_name(&names),
+            documents: self.documents.clone(),
+        };
+        let id = self.new_job_id();
+        Some(self.sheet_job(&inputs, &id))
     }
 
     // MARK: Two-sided by hand
@@ -835,6 +901,11 @@ impl Core {
                 page_selection: inputs.settings.page_selection,
                 reverse_order: inputs.settings.reverse_order,
                 paths: inputs.documents.iter().map(|d| d.path.clone()).collect(),
+                turns: inputs
+                    .documents
+                    .iter()
+                    .map(|d| d.loaded.turns.clone())
+                    .collect(),
             }
             .to_json()
         });
@@ -843,6 +914,7 @@ impl Core {
 
     /// The user put the stack back: the backs go to the printer in the order the paper path asks for.
     pub fn print_backs(&mut self) {
+        self.revision += 1;
         let Some(run) = &self.manual else {
             return;
         };
@@ -856,6 +928,7 @@ impl Core {
 
     /// Prints the check sheet's front, a big 1 with an arrow to its top edge.
     pub fn check_duplex(&mut self) {
+        self.revision += 1;
         let Some(run) = &self.manual else {
             return;
         };
@@ -868,6 +941,7 @@ impl Core {
 
     /// Prints the check sheet's back as a back is printed with the paper path assumed: turned when it says so.
     pub fn print_check_back(&mut self) {
+        self.revision += 1;
         let Some(run) = &self.manual else {
             return;
         };
@@ -896,6 +970,7 @@ impl Core {
     /// again with it. Both numbers on one side means the stack goes back the other way, so the card asks to check
     /// again.
     pub fn answer_duplex_check(&mut self, answer: DuplexCheckAnswer) {
+        self.revision += 1;
         let Some(run) = self.manual.clone() else {
             return;
         };
@@ -927,6 +1002,7 @@ impl Core {
 
     /// Gives up on the backs; the fronts stay printed.
     pub fn cancel_manual_duplex(&mut self) {
+        self.revision += 1;
         let Some(run) = &self.manual else {
             return;
         };
