@@ -693,6 +693,8 @@ impl Core {
         self.revision += 1;
         if self.run.as_ref().is_some_and(|r| r.job.id == id) {
             self.stop_job(id);
+        } else if self.manual.as_ref().is_some_and(|m| m.record_id == id) {
+            self.cancel_manual_duplex();
         }
     }
 
@@ -814,29 +816,49 @@ impl Core {
     }
 
     /// The job the plan stands for as it is now, for saving as a PDF instead of printing. It is made for the printer
-    /// in use, or the demo printer when none is, and is not recorded in the Jobs tab.
+    /// in use, or a stand-in file printer when none is, with one copy, and is not recorded in the Jobs tab. A two-sided
+    /// job stays as fronts and backs in one pass, since the file is printed elsewhere. None when the page range is wrong.
     pub fn current_sheet_job(&mut self) -> Option<SheetJob> {
         self.revision += 1;
         self.job_plan.as_ref()?;
+        if self.page_range_error().is_some() {
+            return None;
+        }
         let printer = self
             .selected_printer()
-            .or_else(|| self.printers.iter().find(|p| p.route == PrinterRoute::Demo))?
-            .clone();
+            .cloned()
+            .unwrap_or_else(file_printer);
         let names: Vec<&str> = self
             .documents
             .iter()
             .map(|d| d.loaded.name.as_str())
             .collect();
+        let mut settings = self.settings.clone();
+        settings.copies = 1;
         let inputs = JobInputs {
             printer,
             capabilities: self.capabilities.clone(),
-            settings: self.settings.clone(),
+            settings,
             range: self.page_range_indexes(),
             name: text::job_name(&names),
             documents: self.documents.clone(),
         };
         let id = self.new_job_id();
-        Some(self.sheet_job(&inputs, &id))
+        let mut job = self.sheet_job(&inputs, &id);
+        if job.plan.manual_duplex {
+            let mut all = DuplexPass {
+                sides: Vec::new(),
+                marked: Vec::new(),
+            };
+            for pass in std::mem::take(&mut job.plan.passes) {
+                let offset = all.sides.len();
+                all.marked.extend(pass.marked.iter().map(|i| i + offset));
+                all.sides.extend(pass.sides);
+            }
+            job.plan.passes = vec![all];
+            job.plan.manual_duplex = false;
+        }
+        Some(job)
     }
 
     // MARK: Two-sided by hand
@@ -1015,5 +1037,22 @@ impl Core {
         self.set_manual(None);
         self.set_job(&id, JobState::Canceled, None);
         self.status_override = None;
+    }
+}
+
+/// What a file is saved for when no printer is chosen: the paper rules of the settings, nothing to send it to.
+fn file_printer() -> PrinterInfo {
+    PrinterInfo {
+        id: "pdf".into(),
+        name: "PDF file".into(),
+        model: None,
+        address: None,
+        route: PrinterRoute::Demo,
+        ipp_endpoint: None,
+        is_default: false,
+        state: PrinterState::Idle,
+        problems: Vec::new(),
+        supplies: Vec::new(),
+        queue: None,
     }
 }

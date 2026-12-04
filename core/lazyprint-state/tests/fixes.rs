@@ -637,3 +637,42 @@ fn the_rig_starts_in_the_first_run_document_task() {
     assert!(rig.core.is_first_run());
     assert_eq!(rig.core.task(), Some(PrintTask::Document));
 }
+
+#[test]
+fn a_saved_job_has_one_copy_and_no_printer_to_wait_for() {
+    let mut rig = Rig::quiet();
+    rig.edit(|s| {
+        s.copies = 3;
+        s.paper_id = "letter".into();
+    });
+    rig.add(&[("a.pdf", FileSpec::Pdf(2))]);
+    let job = rig.core.current_sheet_job().expect("a plan is made");
+    assert_eq!(job.printer.name, "PDF file");
+    assert_eq!(job.settings.copies, 1);
+    assert_eq!(job.plan.plan.sheets.len(), 2);
+}
+
+#[test]
+fn a_saved_two_sided_job_keeps_fronts_and_backs_in_one_pass() {
+    let mut rig = Rig::manual();
+    let job = rig.core.current_sheet_job().expect("a plan is made");
+    assert!(!job.plan.manual_duplex);
+    assert_eq!(job.plan.passes.len(), 1);
+    assert_eq!(job.plan.passes[0].sides.len(), 4);
+}
+
+#[test]
+fn a_bad_page_range_saves_nothing() {
+    let mut rig = Rig::printing(3);
+    rig.act(|c| c.set_page_range("1-x"));
+    assert!(rig.core.current_sheet_job().is_none());
+}
+
+#[test]
+fn the_jobs_tab_cancels_a_job_that_waits_for_its_backs() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    let id = rig.core.jobs()[0].id.clone();
+    rig.act(|c| c.cancel_job(&id));
+    assert!(rig.core.duplex_card().is_none());
+}
