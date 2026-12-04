@@ -35,7 +35,7 @@ public sealed class DocumentLoader : IDocumentLoader, IPageRenderer, IOriginalFi
     private readonly ConditionalWeakTable<LoadedDocument, string> _passwords = new();
     private readonly ConditionalWeakTable<LoadedDocument, string> _texts = new();
 
-    public async Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null)
+    public async Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null, LayoutSize? paper = null)
     {
         string name = Path.GetFileName(path);
         string extension = Path.GetExtension(path).ToLowerInvariant();
@@ -57,7 +57,7 @@ public sealed class DocumentLoader : IDocumentLoader, IPageRenderer, IOriginalFi
             }
             else if (TextExtensions.Contains(extension))
             {
-                (source, document) = await OpenTextAsync(path, name, token);
+                (source, document) = await OpenTextAsync(path, name, paper, token);
                 _texts.Add(document, ((TextSource)source).Text);
             }
             else
@@ -75,7 +75,7 @@ public sealed class DocumentLoader : IDocumentLoader, IPageRenderer, IOriginalFi
                 {
                     // Not a picture either: a file with no name that says so may still be text.
                     if (extension.Length > 0 || !await Task.Run(() => LooksLikeText(path), token)) throw new InvalidOperationException(DocumentText.NotSupported, e);
-                    var text = await OpenTextAsync(path, name, token);
+                    var text = await OpenTextAsync(path, name, paper, token);
                     _sources.Add(text.Document, text.Source);
                     _texts.Add(text.Document, ((TextSource)text.Source).Text);
                     return text.Document;
@@ -93,14 +93,13 @@ public sealed class DocumentLoader : IDocumentLoader, IPageRenderer, IOriginalFi
         return document;
     }
 
-    private static async Task<(Source Source, LoadedDocument Document)> OpenTextAsync(string path, string name, CancellationToken token)
+    private static async Task<(Source Source, LoadedDocument Document)> OpenTextAsync(string path, string name, LayoutSize? paper, CancellationToken token)
     {
         byte[] bytes = await File.ReadAllBytesAsync(path, token);
-        var size = PaperSizes.Points(PaperSizes.DefaultForRegion(RegionInfo.CurrentRegion.TwoLetterISORegionName))!.Value;
+        var size = paper ?? PaperSizes.Points(PaperSizes.DefaultForRegion(RegionInfo.CurrentRegion.TwoLetterISORegionName))!.Value;
         string text = TextPages.Decode(bytes, SystemCodePage());
         var pages = TextPages.Paginate(text, size);
         if (pages.Count == 0) throw new InvalidOperationException(DocumentText.NoText);
-        // The page is the usual paper where the user lives until the chosen paper is known: Relayout sets it again then.
         // Nothing of it goes to a printer as it is.
         return (new TextSource(text, pages, size), new LoadedDocument(name, new DocumentKind.Imposed(), [.. pages.Select(_ => size)]));
     }

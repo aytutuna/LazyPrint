@@ -26,9 +26,10 @@ public interface IDocumentLoader
 {
     /// <summary>
     /// The file's pages and their sizes. Throws <see cref="PrintException"/> or an exception with the sentence to show, and
-    /// <see cref="PdfPasswordException"/> for a locked PDF that is opened without its <paramref name="password"/>.
+    /// <see cref="PdfPasswordException"/> for a locked PDF that is opened without its <paramref name="password"/>. A text
+    /// file is laid out on the <paramref name="paper"/> given, or on the usual paper of the region without one.
     /// </summary>
-    Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null);
+    Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null, LayoutSize? paper = null);
 
     /// <summary>
     /// A text document set again on pages of the <paramref name="paper"/> size, which is a new document; null for any other

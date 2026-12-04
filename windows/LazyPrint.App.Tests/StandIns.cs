@@ -34,12 +34,17 @@ internal sealed class FakeLoader : IDocumentLoader
     /// <summary>Holds a file's load until the task is done; a test uses it to make one file slower than another.</summary>
     public Dictionary<string, Task> Holds { get; } = [];
 
-    public async Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null)
+    /// <summary>The paper every load was asked to lay a text file out on, in order.</summary>
+    public List<LayoutSize?> Papers { get; } = [];
+
+    public async Task<LoadedDocument> LoadAsync(string path, CancellationToken token, string? password = null, LayoutSize? paper = null)
     {
         if (Holds.TryGetValue(path, out var hold)) await hold.WaitAsync(token);
-        return path.Contains(".bad", StringComparison.Ordinal)
-            ? throw new InvalidOperationException("Lazy Print prints PDFs and pictures. Save it as a PDF first.")
-            : new LoadedDocument(Path.GetFileName(path), Kind(path), Pages);
+        lock (Papers) Papers.Add(paper);
+        if (path.Contains(".bad", StringComparison.Ordinal))
+            throw new InvalidOperationException("Lazy Print prints PDFs and pictures. Save it as a PDF first.");
+        var kind = Kind(path);
+        return new LoadedDocument(Path.GetFileName(path), kind, kind is DocumentKind.Imposed && paper is { } laid ? [laid] : Pages);
     }
 
     private static DocumentKind Kind(string path)
@@ -93,7 +98,13 @@ internal sealed class FakeDiagnostics : ISystemDiagnostics
 
     public void CopyText(string text) => Copied = text;
 
-    public bool LazyScanInstalled() => LazyScan;
+    public int LazyScanLooks { get; private set; }
+
+    public bool LazyScanInstalled()
+    {
+        LazyScanLooks++;
+        return LazyScan;
+    }
 
     public void OpenLazyScan() => LazyScanOpened = true;
 
@@ -131,7 +142,12 @@ internal sealed class FakeNetwork : INetworkPrinters
     public string? DiscoveryDetail => Detail;
     public IReadOnlyList<ManualHostStatus> Hosts => [.. HostList];
 
-    public void Start() { }
+    public bool StartThrows { get; set; }
+
+    public void Start()
+    {
+        if (StartThrows) throw new InvalidOperationException("The network search did not start.");
+    }
 
     public void Restart() => Restarts++;
 
