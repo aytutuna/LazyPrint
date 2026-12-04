@@ -53,6 +53,13 @@ function New-Package([string] $publish, [string] $arch) {
     $machine = [BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4)
     $expected = @{ x64 = 0x8664; arm64 = 0xAA64 }[$arch]
     if ($machine -ne $expected) { throw "pdfium.dll in $publish is not built for $arch" }
+    # The state machine is the Rust core's library: built for the package's architecture, with its notices.
+    $state = Join-Path $publish 'lazyprint_state_ffi.dll'
+    if (-not (Test-Path $state)) { throw "lazyprint_state_ffi.dll is not in $publish. Build it (scripts/rust_state_build.sh) and publish with its -p:RustStateDir." }
+    $header = [IO.File]::ReadAllBytes($state)[0..1023]
+    $machine = [BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4)
+    if ($machine -ne $expected) { throw "lazyprint_state_ffi.dll in $publish is not built for $arch. Build it for $arch (scripts/rust_state_build.sh) and publish with its -p:RustStateDir." }
+    if (-not (Test-Path (Join-Path $publish 'RUST-THIRD-PARTY-NOTICES.txt'))) { throw "RUST-THIRD-PARTY-NOTICES.txt is missing next to lazyprint_state_ffi.dll in $publish" }
     $stage = Join-Path $work "stage-$arch"
     robocopy $publish $stage /E /XF *.pdb /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
