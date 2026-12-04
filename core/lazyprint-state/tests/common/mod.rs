@@ -1,6 +1,8 @@
 //! A pretend system for the seam tests: queues, capabilities, files and a printer that records what it is sent.
 
+use lazy_ipp::address::PrinterAddress;
 use lazy_ipp::capabilities::Capabilities;
+use lazy_ipp::endpoint::Service;
 use lazyprint_jobs::{DocumentKind, JobState, LoadedDocument};
 use lazyprint_layout::LayoutSize;
 use lazyprint_settings::AppPlatform;
@@ -40,6 +42,9 @@ pub struct World {
     pub opened_scan: bool,
     pub trusted: usize,
     pub effects: Vec<Effect>,
+    pub saved_prefs: Option<String>,
+    pub services: Vec<Service>,
+    pub net_answers: HashMap<String, AddressCheck>,
 }
 
 pub fn pdf_pages(name: &str, pages: usize) -> LoadedDocument {
@@ -169,8 +174,29 @@ impl Platform for World {
                 self.ended.push(job_id);
                 Vec::new()
             }
+            Effect::StartNetwork => vec![Event::NetworkServices(self.services.clone())],
+            Effect::ReadNetwork {
+                printer_id,
+                endpoint,
+            } => {
+                let check = self
+                    .net_answers
+                    .get(&endpoint.name)
+                    .cloned()
+                    .unwrap_or_else(|| AddressCheck {
+                        address: endpoint.addresses[0].clone(),
+                        capabilities: None,
+                        certificate: None,
+                        error: Some("it did not answer in time".into()),
+                    });
+                vec![Event::NetworkRead { printer_id, check }]
+            }
             Effect::SaveSettings { .. } => {
                 self.saved_settings += 1;
+                Vec::new()
+            }
+            Effect::SavePrinterPrefs { json } => {
+                self.saved_prefs = Some(json);
                 Vec::new()
             }
             Effect::SavePendingBacks { json } => {
@@ -237,6 +263,21 @@ impl Rig {
         rig.core.clear_task();
         rig.settle();
         rig
+    }
+
+    /// The app ended and started again on the files it kept.
+    pub fn restart(&mut self, platform: AppPlatform) {
+        let json = self.world.saved_backs.last().cloned().flatten();
+        self.core = Core::new(Startup {
+            platform: Some(platform),
+            region: Some("US".into()),
+            pending_backs_json: json,
+            printers_json: self.world.saved_prefs.clone(),
+            ..Startup::default()
+        });
+        self.settle();
+        self.core.clear_task();
+        self.settle();
     }
 
     pub fn settle(&mut self) {
@@ -325,5 +366,41 @@ impl Rig {
             outcome,
         });
         self.settle();
+    }
+}
+
+pub const HP_UUID: &str = "4509a320-00a0-008f-00b6-00e0b36a5c50";
+
+pub fn network_service(name: &str, addresses: &[&str]) -> Service {
+    Service {
+        instance_name: name.into(),
+        secure: false,
+        host_name: None,
+        addresses: addresses.iter().map(|a| (*a).to_string()).collect(),
+        port: 631,
+        text_attributes: vec![
+            "rp=ipp/print".into(),
+            format!("ty={name}"),
+            format!("UUID={HP_UUID}"),
+        ],
+    }
+}
+
+pub fn address(text: &str) -> PrinterAddress {
+    PrinterAddress::parse(text).expect("an address")
+}
+
+pub fn certificate(
+    verdict: lazy_ipp::trust::Verdict,
+    name: &str,
+) -> lazy_ipp::trust::CertificateError {
+    lazy_ipp::trust::CertificateError {
+        verdict,
+        device_name: name.into(),
+        device_uuid: None,
+        authority: "192.168.1.30:631".into(),
+        fingerprint: "cd".repeat(32),
+        previous: None,
+        subject: format!("CN={name}"),
     }
 }

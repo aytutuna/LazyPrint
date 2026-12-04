@@ -993,3 +993,707 @@ fn the_status_names_the_printer_then_the_task() {
     );
     assert_eq!(rig.core.status(), "Ready \u{2014} Demo Printer");
 }
+
+// MARK: Reading the capabilities again
+
+fn two_sided(core: &Core) -> Option<bool> {
+    core.capabilities()
+        .map(|c| c.sides_supported.iter().any(|s| s == "two-sided-long-edge"))
+}
+
+fn offline_then_back(platform: AppPlatform, states: &[QueueState]) -> Rig {
+    let mut rig = Rig::with(platform, Startup::default());
+    rig.world.queues = vec![queue("HP LaserJet", true, states)];
+    rig.refresh();
+    assert!(rig.core.capabilities().is_none());
+    rig.world.queues = vec![queue("HP LaserJet", true, &[])];
+    rig.world
+        .capable
+        .insert("HP LaserJet".into(), capabilities(true));
+    rig.refresh();
+    rig
+}
+
+#[test]
+fn an_offline_queue_that_gave_no_capabilities_is_asked_again_when_it_is_back_on_the_phone() {
+    let rig = offline_then_back(AppPlatform::Ios, &[QueueState::Offline]);
+    assert_eq!(rig.world.capability_reads, 2);
+    assert_eq!(two_sided(&rig.core), Some(true));
+}
+
+#[test]
+fn a_queue_that_gave_no_capabilities_is_asked_again_on_the_mac() {
+    let rig = offline_then_back(AppPlatform::Mac, &[QueueState::Offline]);
+    assert_eq!(rig.world.capability_reads, 2);
+    assert_eq!(two_sided(&rig.core), Some(true));
+}
+
+#[test]
+fn a_printer_that_stopped_answering_during_the_read_is_asked_again_on_the_phone() {
+    // The row is idle when the read begins; the read comes back empty.
+    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    rig.world.queues = vec![queue("HP LaserJet", true, &[])];
+    rig.refresh();
+    assert_eq!(rig.core.printers()[0].state, PrinterState::Idle);
+    assert!(rig.core.capabilities().is_none());
+    rig.world
+        .capable
+        .insert("HP LaserJet".into(), capabilities(true));
+    rig.refresh();
+    assert_eq!(rig.world.capability_reads, 2);
+    assert_eq!(two_sided(&rig.core), Some(true));
+}
+
+#[test]
+fn going_back_to_a_printer_already_read_takes_its_own_capabilities() {
+    let mut rig = Rig::new();
+    rig.world.queues = vec![
+        queue("A", true, &[]),
+        queue("B", false, &[]),
+        queue("C", false, &[]),
+    ];
+    rig.world.capable.insert("A".into(), capabilities(true));
+    rig.world.capable.insert("B".into(), capabilities(false));
+    rig.refresh();
+
+    rig.act(|c| c.select_printer("system:B"));
+    assert_eq!(two_sided(&rig.core), Some(false));
+    rig.act(|c| c.select_printer("system:A"));
+    assert_eq!(two_sided(&rig.core), Some(true));
+    rig.act(|c| c.select_printer("system:B"));
+    assert_eq!(two_sided(&rig.core), Some(false));
+    rig.act(|c| c.select_printer("system:C"));
+    assert_eq!(two_sided(&rig.core), None);
+    rig.act(|c| c.select_printer("system:A"));
+    rig.act(|c| c.select_printer("system:C"));
+    assert_eq!(two_sided(&rig.core), None);
+}
+
+#[test]
+fn a_printer_that_went_away_plans_again_with_the_one_that_takes_its_place() {
+    let mut rig = Rig::new();
+    rig.world.queues = vec![queue("A", true, &[]), queue("B", false, &[])];
+    rig.world.capable.insert("A".into(), capabilities(false));
+    rig.world.capable.insert("B".into(), capabilities(true));
+    rig.refresh();
+    rig.act(|c| c.select_printer("system:B"));
+    rig.edit(|s| {
+        s.paper_id = "letter".into();
+        s.sides = Sides::LongEdge;
+    });
+    rig.add(&[("a.pdf", FileSpec::Pdf(3))]);
+    assert!(!rig.core.job_plan().unwrap().manual_duplex);
+
+    rig.world.queues.pop();
+    rig.refresh();
+    assert_eq!(rig.core.selected_printer().unwrap().id, "system:A");
+    assert!(rig.core.job_plan().unwrap().manual_duplex);
+}
+
+#[test]
+fn every_error_shown_counts_even_when_it_is_the_same_as_the_last() {
+    let mut rig = Rig::new();
+    let first = rig.core.errors_shown();
+    assert_eq!(rig.core.error_detail_since(first), None);
+
+    rig.core.show_error("Resume printer", "No access");
+    assert_eq!(rig.core.error_detail_since(first), Some("No access"));
+
+    let second = rig.core.errors_shown();
+    rig.core.show_error("Resume printer", "No access");
+    assert_eq!(rig.core.errors_shown(), second + 1);
+    assert_eq!(rig.core.error_detail_since(second), Some("No access"));
+
+    rig.core.dismiss_error();
+    assert_eq!(rig.core.errors_shown(), second + 1);
+    assert_eq!(rig.core.error_detail_since(rig.core.errors_shown()), None);
+    rig.settle();
+}
+
+#[test]
+fn a_row_is_updated_in_place() {
+    let mut rig = Rig::new();
+    rig.refresh();
+    assert_eq!(ids(&rig.core), ["demo"]);
+    rig.act(|c| c.set_demo_out_of_paper(true));
+    assert_eq!(ids(&rig.core), ["demo"]);
+    assert_eq!(rig.core.printers()[0].state, PrinterState::Stopped);
+    assert_eq!(rig.core.printers()[0].problems[0].title, "Out of paper");
+}
+
+#[test]
+fn the_system_and_network_lists_merge_into_one_row() {
+    let mut rig = Rig::new();
+    rig.with_queue("HP LaserJet", true, true);
+    rig.world.services = vec![network_service("HP LaserJet Pro M404dn", &["192.168.1.20"])];
+    rig.core.start_network();
+    rig.refresh();
+    assert_eq!(ids(&rig.core), ["system:HP LaserJet", "demo"]);
+    assert!(rig.core.printers()[0].ipp_endpoint.is_some());
+    assert_eq!(rig.core.printers()[0].route, PrinterRoute::System);
+}
+
+#[test]
+fn a_network_printer_without_a_queue_is_a_row_of_its_own_and_takes_its_state_from_what_it_says() {
+    let mut rig = Rig::new();
+    rig.world.services = vec![network_service("Network Printer", &["192.168.1.30"])];
+    let caps = lazy_ipp::capabilities::Capabilities {
+        name: "Network Printer".into(),
+        state: lazy_ipp::capabilities::PrinterState::Stopped,
+        state_reasons: vec!["media-empty-error".into()],
+        ..Default::default()
+    };
+    rig.world.net_answers.insert(
+        "Network Printer".into(),
+        answer(address("192.168.1.30"), Some(caps)),
+    );
+    rig.core.start_network();
+    rig.refresh();
+    rig.act(|c| c.refresh_network_status(false));
+
+    assert_eq!(ids(&rig.core), [format!("ipp:{HP_UUID}"), "demo".into()]);
+    let row = &rig.core.printers()[0];
+    assert_eq!(row.route, PrinterRoute::Ipp);
+    assert_eq!(row.problems[0].title, "Out of paper");
+    assert_eq!(
+        rig.core.selected_printer().unwrap().id,
+        format!("ipp:{HP_UUID}")
+    );
+    assert_eq!(rig.core.capabilities().unwrap().name, "Network Printer");
+}
+
+#[test]
+fn a_printer_is_printed_to_at_the_address_that_answered_its_read() {
+    let mut rig = Rig::new();
+    rig.world.services = vec![network_service(
+        "Network Printer",
+        &["192.168.1.30", "192.168.1.31"],
+    )];
+    rig.core.start_network();
+    rig.refresh();
+    let first = |r: &Rig| r.core.printers()[0].ipp_endpoint.clone().unwrap();
+    assert_eq!(first(&rig).addresses[0], address("192.168.1.30"));
+
+    rig.world.net_answers.insert(
+        "Network Printer".into(),
+        answer(address("192.168.1.31"), Some(Default::default())),
+    );
+    rig.act(|c| c.refresh_network_status(false));
+    let endpoint = first(&rig);
+    assert_eq!(endpoint.addresses[0], address("192.168.1.31"));
+    assert_eq!(endpoint.addresses.len(), 2);
+}
+
+// MARK: A certificate
+
+fn certificate_rig() -> (Rig, lazy_ipp::trust::CertificateError) {
+    use lazy_ipp::trust::Verdict;
+    let mut rig = Rig::new();
+    rig.world.services = vec![network_service("Network Printer", &["192.168.1.30"])];
+    let cert = certificate(Verdict::Changed, "Network Printer");
+    let mut check = answer(address("192.168.1.30"), None);
+    check.certificate = Some(cert.clone());
+    rig.world
+        .net_answers
+        .insert("Network Printer".into(), check);
+    rig.core.start_network();
+    rig.refresh();
+    (rig, cert)
+}
+
+#[test]
+fn a_changed_certificate_is_asked_about_only_for_a_user_action() {
+    let (mut rig, cert) = certificate_rig();
+    rig.act(|c| c.refresh_network_status(false));
+    rig.act(|c| c.refresh_network_status(false));
+    // Read in the background: nobody is asked.
+    assert!(rig.core.certificate_request().is_none());
+
+    rig.act(|c| c.select_printer(&format!("ipp:{HP_UUID}")));
+    let request = rig.core.certificate_request().unwrap().clone();
+    assert_eq!(request.certificate, cert);
+    assert_eq!(request.name, "Network Printer");
+    assert_eq!(rig.world.trusted, 0);
+
+    rig.act(|c| c.trust_certificate());
+    assert!(rig.core.certificate_request().is_none());
+    assert_eq!(rig.world.trusted, 1);
+}
+
+#[test]
+fn declining_a_certificate_pins_nothing() {
+    let (mut rig, _) = certificate_rig();
+    rig.act(|c| c.select_printer(&format!("ipp:{HP_UUID}")));
+    assert!(rig.core.certificate_request().is_some());
+    rig.act(|c| c.decline_certificate());
+    assert!(rig.core.certificate_request().is_none());
+    assert_eq!(rig.world.trusted, 0);
+}
+
+#[test]
+fn a_print_to_a_printer_with_a_new_certificate_waits_for_the_answer_and_goes_on_once_trusted() {
+    use lazy_ipp::trust::Verdict;
+    let mut rig = Rig::printing(1);
+    rig.world.failure = Some(PassError::Certificate(certificate(
+        Verdict::Unknown,
+        "Test Printer",
+    )));
+    rig.act(|c| c.print());
+    assert!(rig.core.certificate_request().is_some());
+    assert!(rig.core.is_busy());
+
+    rig.world.failure = None;
+    rig.act(|c| c.trust_certificate());
+    assert_eq!(rig.world.trusted, 1);
+    assert_eq!(rig.core.jobs()[0].state, JobState::Done);
+    assert_eq!(rig.world.passes.len(), 2);
+    assert!(rig.core.error().is_none());
+}
+
+#[test]
+fn a_print_to_a_printer_whose_certificate_is_not_trusted_fails() {
+    use lazy_ipp::trust::Verdict;
+    let mut rig = Rig::printing(1);
+    rig.world.failure = Some(PassError::Certificate(certificate(
+        Verdict::Changed,
+        "Test Printer",
+    )));
+    rig.act(|c| c.print());
+    assert!(rig.core.certificate_request().is_some());
+    rig.act(|c| c.decline_certificate());
+    assert_eq!(rig.core.jobs()[0].state, JobState::Failed);
+    assert_eq!(rig.core.error().unwrap().title, "Certificate changed");
+    assert_eq!(rig.world.trusted, 0);
+}
+
+// MARK: Two sides decided by the printer
+
+fn rig_with_caps(platform: AppPlatform, duplex: bool) -> Rig {
+    let mut rig = Rig::with(platform, Startup::default());
+    rig.with_queue("HP LaserJet", true, duplex);
+    rig
+}
+
+#[test]
+fn a_document_is_two_sided_only_when_the_printer_can_turn_the_sheet() {
+    let mut rig = rig_with_caps(AppPlatform::Mac, false);
+    rig.refresh();
+    rig.act(|c| c.start_task(PrintTask::Document));
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
+
+    rig.act(|c| c.select_printer("demo"));
+    rig.edit(|s| s.sides = Sides::OneSided);
+    rig.act(|c| c.start_task(PrintTask::Document));
+    // The demo printer prints both sides.
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
+}
+
+#[test]
+fn a_document_picked_before_the_printer_is_read_is_two_sided_once_it_is() {
+    let mut rig = rig_with_caps(AppPlatform::Mac, true);
+    rig.act(|c| c.start_task(PrintTask::Document));
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
+    rig.refresh();
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
+}
+
+#[test]
+fn a_first_run_starts_in_the_document_task_and_leaving_it_is_kept() {
+    let mut fresh = Core::new(Startup {
+        platform: Some(AppPlatform::Mac),
+        ..Startup::default()
+    });
+    assert_eq!(fresh.task(), Some(PrintTask::Document));
+    assert_eq!(fresh.settings().sides, Sides::OneSided);
+    let mut world = World {
+        queues: vec![queue("HP LaserJet", true, &[])],
+        ..World::default()
+    };
+    world
+        .capable
+        .insert("HP LaserJet".into(), capabilities(true));
+    fresh.refresh_printers();
+    drive(&mut fresh, &mut world);
+    assert_eq!(fresh.settings().sides, Sides::LongEdge);
+
+    fresh.clear_task();
+    fresh.flush_settings();
+    let json = fresh
+        .take_effects()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            Effect::SaveSettings { json, .. } => Some(json),
+            _ => None,
+        })
+        .unwrap();
+    let next = Core::new(Startup {
+        settings_json: Some(json),
+        platform: Some(AppPlatform::Mac),
+        ..Startup::default()
+    });
+    assert!(!next.is_first_run());
+    assert_eq!(next.task(), None);
+    assert_eq!(next.settings().sides, Sides::LongEdge);
+}
+
+#[test]
+fn sides_the_user_changed_before_the_printer_is_read_are_kept() {
+    let mut rig = rig_with_caps(AppPlatform::Mac, true);
+    rig.act(|c| c.start_task(PrintTask::Document));
+    rig.edit(|s| s.sides = Sides::ShortEdge);
+    rig.refresh();
+    assert_eq!(rig.core.settings().sides, Sides::ShortEdge);
+}
+
+#[test]
+fn sides_the_user_changed_and_changed_back_before_the_printer_is_read_are_kept() {
+    let mut rig = rig_with_caps(AppPlatform::Mac, true);
+    rig.act(|c| c.start_task(PrintTask::Document));
+    rig.edit(|s| s.sides = Sides::LongEdge);
+    rig.edit(|s| s.sides = Sides::OneSided);
+    rig.refresh();
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
+}
+
+#[test]
+fn a_document_picked_before_any_printer_is_listed_follows_the_printer_that_appears() {
+    let mut rig = Rig::new();
+    rig.act(|c| c.start_task(PrintTask::Document));
+    rig.refresh();
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
+    rig.with_queue("HP LaserJet", true, true);
+    rig.refresh();
+    assert_eq!(rig.core.selected_printer().unwrap().name, "HP LaserJet");
+    assert_eq!(rig.core.settings().sides, Sides::LongEdge);
+}
+
+#[test]
+fn a_document_picked_before_a_printer_that_cannot_turn_the_sheet_is_read_stays_one_sided() {
+    let mut rig = rig_with_caps(AppPlatform::Mac, false);
+    rig.act(|c| c.start_task(PrintTask::Document));
+    rig.refresh();
+    assert_eq!(rig.core.settings().sides, Sides::OneSided);
+}
+
+#[test]
+fn the_demo_printers_switch_changes_the_sides_it_offers() {
+    let mut rig = Rig::demo();
+    assert_eq!(two_sided(&rig.core), Some(true));
+    rig.act(|c| c.set_demo_duplex(false));
+    assert_eq!(two_sided(&rig.core), Some(false));
+}
+
+#[test]
+fn out_of_paper_on_the_demo_printer_shows_in_its_row() {
+    let mut rig = Rig::demo();
+    rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
+    rig.act(|c| c.set_demo_out_of_paper(true));
+    assert_eq!(rig.core.printers()[0].problems[0].title, "Out of paper");
+    rig.act(|c| c.set_demo_out_of_paper(false));
+    assert!(rig.core.printers()[0].problems.is_empty());
+}
+
+// MARK: Backs waiting across a restart, and the check
+
+fn phone_manual() -> Rig {
+    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    rig.with_queue("Test Printer", true, false);
+    rig.refresh();
+    rig.edit(|s| {
+        s.paper_id = "letter".into();
+        s.sides = Sides::LongEdge;
+    });
+    rig
+}
+
+#[test]
+fn backs_waiting_come_back_on_the_phone_after_the_app_is_ended() {
+    let mut rig = phone_manual();
+    rig.add(&[("a.pdf", FileSpec::Pdf(3))]);
+    rig.act(|c| c.print());
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::Reload);
+    assert!(rig.world.saved_backs.last().unwrap().is_some());
+
+    rig.restart(AppPlatform::Ios);
+    rig.refresh();
+    rig.act(|c| c.restore_backs());
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::Reload);
+    assert_eq!(rig.core.jobs()[0].state, JobState::NeedsUser);
+    rig.act(|c| c.print_backs());
+    assert!(rig.core.duplex_card().is_none());
+    let passes: Vec<usize> = rig.world.passes.iter().map(|p| p.1).collect();
+    assert_eq!(passes, [0, 1]);
+    assert_eq!(rig.world.saved_backs.last(), Some(&None));
+}
+
+#[test]
+fn backs_waiting_of_a_text_document_are_laid_out_on_the_paper_of_the_fronts() {
+    let mut rig = phone_manual();
+    rig.edit(|s| s.paper_id = "a5".into());
+    rig.add(&[("Notes.txt", FileSpec::Text)]);
+    rig.act(|c| c.print());
+
+    rig.restart(AppPlatform::Ios);
+    rig.refresh();
+    rig.act(|c| c.restore_backs());
+    rig.act(|c| c.print_backs());
+
+    let a5 = lazyprint_paper::points_of(Some("a5")).unwrap();
+    let fronts = &rig.world.passes[0].0.documents[0].loaded.pages;
+    let backs = &rig.world.passes[1].0.documents[0].loaded.pages;
+    assert!(fronts.iter().all(|p| *p == a5));
+    assert_eq!(backs, fronts);
+}
+
+#[test]
+fn backs_waiting_keep_the_reverse_order_and_page_selection_across_a_restore() {
+    let mut rig = phone_manual();
+    rig.edit(|s| {
+        s.reverse_order = true;
+        s.page_selection = lazyprint_layout::PageSelection::All;
+    });
+    rig.add(&[("a.pdf", FileSpec::Pdf(6))]);
+    rig.act(|c| c.print());
+    let saved =
+        PendingBacks::from_json(rig.world.saved_backs.last().unwrap().as_deref().unwrap()).unwrap();
+    assert!(saved.reverse_order);
+    assert_eq!(saved.page_selection, lazyprint_layout::PageSelection::All);
+
+    rig.restart(AppPlatform::Ios);
+    rig.refresh();
+    rig.act(|c| c.restore_backs());
+    rig.act(|c| c.print_backs());
+
+    let pages = |pass: usize| -> Vec<usize> {
+        rig.world.passes[pass]
+            .0
+            .plan
+            .plan
+            .sheets
+            .iter()
+            .map(|s| s.front.placements[0].page.index)
+            .collect()
+    };
+    assert_eq!(pages(1), pages(0));
+    assert!(rig.world.passes[1].0.settings.reverse_order);
+}
+
+#[test]
+fn print_is_off_when_the_even_pages_of_one_page_are_asked() {
+    let mut rig = Rig::with(AppPlatform::Ios, Startup::default());
+    rig.with_queue("Test Printer", true, true);
+    rig.refresh();
+    rig.add(&[("a.pdf", FileSpec::Pdf(1))]);
+    assert!(rig.core.can_print());
+    rig.edit(|s| s.page_selection = lazyprint_layout::PageSelection::Even);
+    assert_eq!(
+        rig.core.print_disabled_reason().as_deref(),
+        Some(NO_PAGES_REASON)
+    );
+}
+
+#[test]
+fn backs_waiting_are_not_restored_when_a_file_is_gone() {
+    let mut rig = phone_manual();
+    rig.add(&[("a.pdf", FileSpec::Pdf(3))]);
+    rig.act(|c| c.print());
+    rig.world.files.remove("a.pdf");
+
+    rig.restart(AppPlatform::Ios);
+    rig.refresh();
+    rig.act(|c| c.restore_backs());
+    assert!(rig.core.duplex_card().is_none());
+    assert_eq!(rig.world.saved_backs.last(), Some(&None));
+}
+
+#[test]
+fn the_check_asks_with_one_sheet_and_the_card_says_how_to_reload() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    rig.act(|c| c.check_duplex());
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::CheckBack);
+    assert_eq!(rig.core.duplex_title(), "Check with one sheet");
+    assert_eq!(
+        rig.core.duplex_card().unwrap().text,
+        "Take the 1 printed sheet out. Turn the stack over and put it back in the tray, top edge first."
+    );
+    rig.act(|c| c.print_check_back());
+    let kinds: Vec<JobKind> = rig.world.passes.iter().map(|p| p.0.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            JobKind::Documents,
+            JobKind::CheckFront,
+            JobKind::CheckBack { turned: false }
+        ]
+    );
+}
+
+#[test]
+fn opposite_arrows_turn_the_backs_from_then_on_and_the_lesson_is_kept() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    rig.act(|c| c.check_duplex());
+    rig.act(|c| c.print_check_back());
+    rig.act(|c| c.answer_duplex_check(lazyprint_layout::DuplexCheckAnswer::OppositeEdges));
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::Reload);
+    rig.act(|c| c.print_backs());
+    let backs = rig.world.passes.last().unwrap();
+    assert_eq!(backs.1, 1);
+    // Sheet 1's back holds page 2, turned until the check said the printer does it.
+    assert_eq!(backs.0.plan.passes[1].sides[0].placements[0].turns, 2);
+
+    rig.restart(AppPlatform::Mac);
+    rig.refresh();
+    let prefs = rig.core.selected_prefs();
+    assert!(prefs.paper_path.turn_backs);
+    assert!(prefs.paper_path.checked);
+}
+
+#[test]
+fn both_numbers_on_one_side_change_how_the_stack_goes_back_and_ask_to_check_again() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    rig.act(|c| c.check_duplex());
+    rig.act(|c| c.print_check_back());
+    rig.act(|c| c.answer_duplex_check(lazyprint_layout::DuplexCheckAnswer::BothOnOneSide));
+    let card = rig.core.duplex_card().unwrap();
+    assert_eq!(card.step, DuplexStep::Reload);
+    assert_eq!(
+        card.text,
+        "Put the stack back in the tray as it is, top edge first."
+    );
+    assert!(!rig.core.selected_prefs().paper_path.checked);
+    rig.act(|c| c.print_backs());
+    // Reloaded as it lies, the last sheet is on top: the backs go in reverse, a blank one marked.
+    let pass = &rig.world.passes.last().unwrap().0.plan.passes[1];
+    assert_eq!(pass.marked, [0]);
+}
+
+#[test]
+fn the_status_follows_the_two_sided_check() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    rig.act(|c| c.check_duplex());
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::CheckBack);
+    assert_eq!(rig.core.status_message(), rig.core.duplex_title());
+}
+
+#[test]
+fn a_pass_stopped_by_the_system_leaves_the_backs_card_up_and_names_the_check() {
+    let mut rig = Rig::manual();
+    rig.act(|c| c.print());
+    rig.world.hold_passes = true;
+    rig.act(|c| c.print_backs());
+    let id = rig.job_id();
+    rig.act(|c| c.handle(Event::BackgroundExpired { job_id: id }));
+    rig.end_pass(PassOutcome::Canceled);
+    assert_eq!(rig.core.duplex_card().unwrap().step, DuplexStep::Reload);
+    assert_eq!(rig.core.error().unwrap().detail, BACKGROUND_EXPIRED_BACKS);
+
+    rig.act(|c| c.check_duplex());
+    let id = rig.job_id();
+    rig.act(|c| c.handle(Event::BackgroundExpired { job_id: id }));
+    rig.end_pass(PassOutcome::Canceled);
+    assert_eq!(rig.core.error().unwrap().detail, BACKGROUND_EXPIRED_CHECK);
+}
+
+// MARK: Cases from the Windows view model tests
+
+#[test]
+fn an_unavailable_task_does_nothing() {
+    let mut rig = Rig::new();
+    rig.act(|c| c.start_task(PrintTask::ScanAndPrint));
+    assert!(!rig.world.opened_scan);
+    assert_eq!(rig.core.task(), None);
+}
+
+#[test]
+fn the_test_page_on_the_demo_printer_says_what_was_sent() {
+    let mut rig = Rig::demo();
+    rig.act(|c| c.print_test_page());
+    assert_eq!(rig.world.passes.len(), 1);
+    assert_eq!(rig.last_job().printer.id, "demo");
+    assert_eq!(rig.core.task(), None);
+    assert_eq!(
+        rig.core.sent_message(),
+        Some("Sent 1 sheet to Demo Printer")
+    );
+}
+
+#[test]
+fn the_chosen_printer_is_remembered() {
+    let mut rig = Rig::new();
+    rig.with_queue("HP LaserJet", false, true);
+    rig.refresh();
+    rig.act(|c| c.select_printer("system:HP LaserJet"));
+    assert_eq!(
+        rig.core.settings().printer_id.as_deref(),
+        Some("system:HP LaserJet")
+    );
+}
+
+#[test]
+fn every_file_that_cannot_be_read_is_named_and_a_long_list_is_cut() {
+    let mut rig = Rig::new();
+    rig.add(&[
+        ("a.bad", FileSpec::Bad),
+        ("b.bad", FileSpec::Bad),
+        ("c.bad", FileSpec::Bad),
+        ("d.bad", FileSpec::Bad),
+        ("e.bad", FileSpec::Bad),
+        ("f.pdf", FileSpec::Pdf(1)),
+    ]);
+    assert_eq!(rig.core.documents().len(), 1);
+    let detail = rig.core.error().unwrap().detail.clone();
+    let lines: Vec<&str> = detail.split('\n').collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].starts_with("a.bad: "));
+    assert!(lines[2].starts_with("c.bad: "));
+    assert_eq!(lines[3], "and 2 more");
+}
+
+#[test]
+fn the_default_standing_in_for_a_gone_printer_does_not_take_its_paper() {
+    let mut rig = Rig::new();
+    rig.with_queue("HP LaserJet", true, true);
+    rig.with_queue("Brother", false, true);
+    rig.refresh();
+    rig.act(|c| c.select_printer("system:HP LaserJet"));
+    rig.edit(|s| s.paper_id = "a5".into());
+    rig.act(|c| c.select_printer("system:Brother"));
+    rig.world.queues.pop();
+    rig.refresh();
+
+    rig.edit(|s| s.paper_id = "legal".into());
+    rig.act(|c| c.select_printer("system:HP LaserJet"));
+    assert_eq!(rig.core.settings().paper_id, "a5");
+}
+
+#[test]
+fn a_text_document_is_laid_out_on_the_chosen_paper() {
+    let mut rig = Rig::new();
+    rig.refresh();
+    rig.edit(|s| s.paper_id = "letter".into());
+    rig.add(&[("a.txt", FileSpec::Text), ("b.pdf", FileSpec::Pdf(1))]);
+    let letter = lazyprint_paper::points_of(Some("letter")).unwrap();
+    assert_eq!(rig.core.documents()[0].loaded.pages[0], letter);
+
+    rig.edit(|s| s.paper_id = "a5".into());
+    let a5 = lazyprint_paper::points_of(Some("a5")).unwrap();
+    assert!(
+        rig.core.documents()[0]
+            .loaded
+            .pages
+            .iter()
+            .all(|p| *p == a5)
+    );
+    assert_eq!(rig.core.documents()[1].loaded.pages[0], LETTER);
+    assert_eq!(
+        rig.core.job_plan().unwrap().plan.sheets[0].front.placements[0]
+            .page
+            .size,
+        a5
+    );
+}
