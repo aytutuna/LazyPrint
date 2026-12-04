@@ -109,6 +109,10 @@ internal sealed partial class StateHost : IDisposable
     public bool WasUnconfirmed(string jobId) => _unconfirmed.Contains(jobId);
     private readonly HashSet<string> _unconfirmed = [];
 
+    /// <summary>The files a job was made from, by job id, as the core listed them when it was sent; none for a job of drawn items.</summary>
+    public IReadOnlyList<(string Path, bool IsPdf)> FilesOf(string jobId) => _jobFiles.TryGetValue(jobId, out var files) ? files : [];
+    private readonly Dictionary<string, IReadOnlyList<(string Path, bool IsPdf)>> _jobFiles = [];
+
     /// <summary>The prefs of each printer by id, as the core last saved them.</summary>
     public PrinterPrefs PrefsOf(string printerId) => _prefs.TryGetValue(printerId, out var prefs) ? prefs : new PrinterPrefs();
 
@@ -142,7 +146,11 @@ internal sealed partial class StateHost : IDisposable
             Pump();
             if (json is null) return null;
             using var document = JsonDocument.Parse(json);
-            return MapJob(document.RootElement);
+            var job = MapJob(document.RootElement);
+            // The file is printed elsewhere, so a two-sided job stays as fronts and backs in one pass.
+            if (!job.Plan.ManualDuplex) return job;
+            var sides = job.Plan.Plan.Sheets.SelectMany(sheet => sheet.Back is { } back ? new[] { sheet.Front, back } : [sheet.Front]).ToList();
+            return job with { Plan = job.Plan with { ManualDuplex = false, Passes = [new DuplexPass(sides, [])] } };
         }
     }
 
@@ -335,9 +343,19 @@ internal sealed partial class StateHost : IDisposable
     private string? _capabilitiesText;
     private IReadOnlyList<int>? _lastValidRange;
 
+    // The printer list as the core last said it, kept while its text is the same so a view can tell nothing changed.
+    private IReadOnlyList<PrinterInfo>? _printerRows;
+    private string? _printersText;
+
     private StateSnapshot ReadSnapshot(JsonElement s)
     {
-        var printers = s.List("printers", StateJson.Printer);
+        string printersText = s.Property("printers").GetRawText();
+        if (printersText != _printersText || _printerRows is null)
+        {
+            _printerRows = s.List("printers", StateJson.Printer);
+            _printersText = printersText;
+        }
+        var printers = _printerRows;
         string? selectedId = s.TextOrNull("selected_printer");
         var selected = printers.FirstOrDefault(p => p.Id == selectedId);
 

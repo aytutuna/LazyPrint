@@ -12,6 +12,7 @@ internal sealed partial class StateHost
     private readonly Dictionary<(string Job, int Pass), CancellationTokenSource> _passes = [];
     private readonly List<Timer> _timers = [];
     private Timer? _saveTimer;
+    private CancellationTokenSource _loadStop = new();
     private string? _pendingSettings;
     private bool _networkStarted;
 
@@ -165,14 +166,16 @@ internal sealed partial class StateHost
     private void LoadFile(ulong request, string path, string? password)
     {
         _loads++;
-        Start(async token =>
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, _loadStop.Token);
+        Start(async _ =>
               {
-                  var document = await _loader.LoadAsync(path, token, password).ConfigureAwait(false);
+                  var document = await _loader.LoadAsync(path, stop.Token, password).ConfigureAwait(false);
                   var loaded = StateJson.Loaded(document, document.Kind is DocumentKind.Imposed);
                   return new Answer(FileLoaded(request, new JsonObject { ["Ok"] = loaded }), () =>
                   {
                       _fresh.Add((path, document));
                       _loads--;
+                      stop.Dispose();
                   });
               },
               e =>
@@ -180,8 +183,25 @@ internal sealed partial class StateHost
                   var error = e is PdfPasswordException
                       ? new JsonObject { ["t"] = "Locked" }
                       : new JsonObject { ["t"] = "Unreadable", ["c"] = e.Message };
-                  return new Answer(FileLoaded(request, new JsonObject { ["Err"] = error }), () => _loads--);
+                  return new Answer(FileLoaded(request, new JsonObject { ["Err"] = error }), () =>
+                  {
+                      _loads--;
+                      stop.Dispose();
+                  });
               });
+    }
+
+    /// <summary>Stops the files being opened now, so their answers come back at once; files asked for later are not touched.</summary>
+    public void CancelLoads()
+    {
+        CancellationTokenSource old;
+        lock (_gate)
+        {
+            old = _loadStop;
+            _loadStop = new CancellationTokenSource();
+        }
+        old.Cancel();
+        old.Dispose();
     }
 
     private static string FileLoaded(ulong request, JsonObject result) =>
@@ -231,6 +251,7 @@ internal sealed partial class StateHost
         {
             case "Documents":
                 var documents = job.List("documents", d => Resolve(d.Property("id").GetUInt64(), d.Text("path"), d.Property("loaded")));
+                _jobFiles[id] = [.. job.List("documents", d => (d.Text("path"), d.Property("loaded").Property("kind").Variant() == "Pdf"))];
                 IReadOnlyList<int>? range = job.IsNull("range") ? null : job.List("range", r => r.GetInt32());
                 var plan = PrintJobs.Plan(documents, range, settings, capabilities, PrefsOf(printer.Id));
                 return new SheetJob(name, printer, capabilities, settings, plan, documents, id);
