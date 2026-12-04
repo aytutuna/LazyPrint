@@ -49,7 +49,7 @@ internal sealed partial class StateHost : IDisposable
     private int _draining;
 
     /// <param name="context">The view model's context (the dispatcher's); none runs the host's own serial executor.</param>
-    /// <param name="settingsDirectory">Where settings.json, printers.json, presets.json and pending-backs.json are kept.</param>
+    /// <param name="settingsDirectory">Where settings.json, printers.json and presets.json are kept.</param>
     /// <param name="demo">The demo printer's switches; the core's answers for it are copied here before a pass is sent.</param>
     /// <param name="network">Printers on the network; without it only the spooler's queues are listed.</param>
     /// <param name="saveDelay">How long settings edits have to pause before settings.json is written.</param>
@@ -75,69 +75,93 @@ internal sealed partial class StateHost : IDisposable
             ["settings_json"] = SettingsStore.Load(_directory) is { } saved ? StateJson.FileText(saved) : null,
             ["printers_json"] = StateJson.FileText(_prefs),
             ["presets_json"] = StateJson.FileText(SettingsStore.LoadPresets(_directory)),
-            ["pending_backs_json"] = SettingsStore.LoadPendingBacks(_directory),
-            ["lazy_scan_installed"] = system.LazyScanInstalled(),
         };
         _core = new StateCore(startup.ToJsonString());
         lock (_gate) Pump();
     }
 
-    /// <summary>The demo printer's state, shared with the demo printer that prints.</summary>
     public DemoPrinterState Demo { get; }
 
-    /// <summary>Raised on the view model's thread after every action and every event the core handled; read <see cref="Snapshot"/>.</summary>
     public event Action? Changed;
 
     public StateSnapshot Snapshot => _snapshot;
 
     // What the troubleshooter and the printer log read, as last answered.
 
-    /// <summary>The queues the spooler last gave; the old list stays when a read fails.</summary>
     public IReadOnlyList<SystemPrinter> Queues { get; private set; } = [];
 
-    /// <summary>The network services last announced.</summary>
     public IReadOnlyList<IppService> Services { get; private set; } = [];
 
-    /// <summary>What each network printer's address last said, by printer id; a printer with no entry has not been asked yet.</summary>
     public IReadOnlyDictionary<string, AddressCheck> IppReads => _ippReads;
     private readonly Dictionary<string, AddressCheck> _ippReads = [];
 
-    /// <summary>What the last failed pass was, for the troubleshooter; cleared when a pass is done.</summary>
     public PrinterFailure? LastFailure { get; private set; }
 
     /// <summary>The printer stopped telling how a pass went, so it may not have printed (the core has no word for it).</summary>
     public bool WasUnconfirmed(string jobId) => _unconfirmed.Contains(jobId);
     private readonly HashSet<string> _unconfirmed = [];
 
-    /// <summary>The files a job was made from, by job id, as the core listed them when it was sent; none for a job of drawn items.</summary>
     public IReadOnlyList<(string Path, bool IsPdf)> FilesOf(string jobId) => _jobFiles.TryGetValue(jobId, out var files) ? files : [];
     private readonly Dictionary<string, IReadOnlyList<(string Path, bool IsPdf)>> _jobFiles = [];
 
-    /// <summary>The prefs of each printer by id, as the core last saved them.</summary>
     public PrinterPrefs PrefsOf(string printerId) => _prefs.TryGetValue(printerId, out var prefs) ? prefs : new PrinterPrefs();
 
-    /// <summary>Does something on the core, then performs the effects it asked for. Call it on the view model's thread.</summary>
     public void Act(Action<StateCore> action)
     {
         lock (_gate)
         {
-            action(_core);
-            Pump();
+            Guarded(() =>
+            {
+                action(_core);
+                Pump();
+            });
         }
     }
 
-    /// <summary>The same for a call that answers something.</summary>
     public T Act<T>(Func<StateCore, T> action)
     {
         lock (_gate)
         {
-            var result = action(_core);
-            Pump();
+            T result = default!;
+            Guarded(() =>
+            {
+                result = action(_core);
+                Pump();
+            });
             return result;
         }
     }
 
-    /// <summary>The job the plan stands for now, for saving as a PDF; null when there is nothing to print.</summary>
+    /// <summary>
+    /// A call into the core that threw (a panic in the library comes out as an exception): the error bar says so once, and
+    /// the core, which the library recovers after a panic, goes on from the state it was left in.
+    /// </summary>
+    private void Guarded(Action call)
+    {
+        try
+        {
+            call();
+            _failureShown = false;
+        }
+        catch (Exception e)
+        {
+            Trace.TraceError($"The state machine failed: {e}");
+            if (_failureShown) return;
+            _failureShown = true;
+            try
+            {
+                _core.ShowError("Something went wrong", e.Message);
+                Refresh();
+            }
+            catch (Exception again)
+            {
+                Trace.TraceError($"The state machine could not report it: {again.Message}");
+            }
+        }
+    }
+
+    private bool _failureShown;
+
     public SheetJob? CurrentSheetJob()
     {
         lock (_gate)
@@ -173,25 +197,34 @@ internal sealed partial class StateHost : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            // A pass keeps its own token: a job in the print queue is left there, as it was when the app closed before.
+            _stop.Cancel();
+            if (_network is not null) _network.Changed -= OnNetworkChanged;
+            foreach (var timer in _timers) timer.Dispose();
+            FlushSettings();
+            _saveTimer?.Dispose();
         }
-        _stop.Cancel();
-        if (_network is not null) _network.Changed -= OnNetworkChanged;
-        foreach (var timer in _timers) timer.Dispose();
-        FlushSettings();
-        _saveTimer?.Dispose();
         _core.Dispose();
     }
 
-    // MARK: The loop
-
-    /// <summary>Performs what the core asks for until it asks for nothing, then reads its snapshot. Under the gate.</summary>
     private void Pump()
     {
         while (true)
         {
             using var effects = JsonDocument.Parse(_core.TakeEffects());
             if (effects.RootElement.GetArrayLength() == 0) break;
-            foreach (var effect in effects.RootElement.EnumerateArray()) Perform(effect);
+            foreach (var effect in effects.RootElement.EnumerateArray())
+            {
+                try
+                {
+                    Perform(effect);
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError($"The host could not perform {effect.Variant()}: {e.Message}");
+                    Failed(effect, e);
+                }
+            }
         }
         Refresh();
     }
@@ -201,10 +234,10 @@ internal sealed partial class StateHost : IDisposable
         using var document = JsonDocument.Parse(_core.Snapshot());
         _snapshot = ReadSnapshot(document.RootElement);
         if (_loads == 0) _fresh.Clear();
+        Prune();
         Changed?.Invoke();
     }
 
-    /// <summary>Hands the work to the view model's thread, in the order it was posted.</summary>
     private void Post(Action work)
     {
         void Run()
@@ -234,28 +267,25 @@ internal sealed partial class StateHost : IDisposable
         }
     }
 
-    /// <summary>Feeds the core an event that came on its own (a progress report, a timer, the network changing).</summary>
     private void Apply(string eventJson, Action? record = null)
     {
         try
         {
             record?.Invoke();
-            _core.Handle(eventJson);
-            Pump();
         }
         catch (Exception e)
         {
-            Trace.TraceError($"The state machine refused an event: {e.Message}");
+            Trace.TraceError($"The host could not note an answer: {e.Message}");
         }
+        Guarded(() =>
+        {
+            _core.Handle(eventJson);
+            Pump();
+        });
     }
 
-    /// <summary>What a piece of work came to: the event that tells the core, and what the host notes of it first.</summary>
     private readonly record struct Answer(string Event, Action? Record = null);
 
-    /// <summary>
-    /// Runs the work off the view model's thread. Whatever it does or fails with comes back as one event, and the work
-    /// counts as in flight until the core has had it.
-    /// </summary>
     private void Start(Func<CancellationToken, Task<Answer>> work, Func<Exception, Answer> failed)
     {
         _inFlight++;
@@ -286,13 +316,21 @@ internal sealed partial class StateHost : IDisposable
     private void Start(Func<CancellationToken, Answer> work, Func<Exception, Answer> failed) =>
         Start(token => Task.FromResult(work(token)), failed);
 
-    /// <summary>Answers at once what could not even be started, so the core is never left waiting.</summary>
-    private void Answered(string eventJson)
+    private void Answered(string eventJson) => Answered(() => eventJson);
+
+    private void Answered(Func<string> eventJson)
     {
         _inFlight++;
         Post(() =>
         {
-            Apply(eventJson);
+            try
+            {
+                Apply(eventJson());
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError($"The host could not make an answer: {e.Message}");
+            }
             if (--_inFlight == 0 && _idle is { } idle)
             {
                 _idle = null;
@@ -301,7 +339,29 @@ internal sealed partial class StateHost : IDisposable
         });
     }
 
-    // MARK: Documents
+    internal int TrackedDocuments => _versions.Count;
+
+    // The ids of the documents each job was made from, so print again can still find the loader's objects for them.
+    private readonly Dictionary<string, IReadOnlyList<ulong>> _jobDocuments = [];
+    private const int KeptAgain = 10;
+
+    // The core keeps the last KeptAgain jobs to print again and any job still going; the rest need nothing of the host's.
+    private void Prune()
+    {
+        var jobs = _snapshot.Jobs;
+        var listed = jobs.Select(job => job.Id).ToHashSet();
+        var documents = _snapshot.Documents.Select(d => d.Id).ToHashSet();
+        for (int i = 0; i < jobs.Count; i++)
+        {
+            bool over = jobs[i].State is JobState.Done or JobState.Failed or JobState.Canceled;
+            if ((i < KeptAgain || !over) && _jobDocuments.TryGetValue(jobs[i].Id, out var ids)) documents.UnionWith(ids);
+        }
+        foreach (ulong id in _versions.Keys.Where(id => !documents.Contains(id)).ToList()) _versions.Remove(id);
+        foreach (string id in _jobFiles.Keys.Where(id => !listed.Contains(id)).ToList()) _jobFiles.Remove(id);
+        foreach (string id in _jobDocuments.Keys.Where(id => !listed.Contains(id)).ToList()) _jobDocuments.Remove(id);
+        foreach (string id in _started.Keys.Where(id => !listed.Contains(id)).ToList()) _started.Remove(id);
+        _unconfirmed.IntersectWith(listed);
+    }
 
     // The loader's own objects, by the id the core gave the document. A document that was turned or laid out again has
     // one object for each state it was in, since a job that is printed again may still hold an earlier one.
@@ -310,7 +370,6 @@ internal sealed partial class StateHost : IDisposable
     // Documents the loader opened that the core has not listed yet.
     private readonly List<(string Path, LoadedDocument Document)> _fresh = [];
 
-    /// <summary>The object of a document as the core now has it: turned as the core turned it, laid out as the core asked.</summary>
     private LoadedDocument Resolve(ulong id, string path, JsonElement loaded)
     {
         var wanted = StateJson.Document(loaded);
@@ -336,8 +395,6 @@ internal sealed partial class StateHost : IDisposable
         versions.Add(turned);
         return turned;
     }
-
-    // MARK: Snapshot
 
     private PrinterCapabilities? _capabilities;
     private string? _capabilitiesText;
@@ -391,7 +448,9 @@ internal sealed partial class StateHost : IDisposable
                                  Enum.Parse<JobState>(j.Text("state")), j.TextOrNull("detail"), started);
         });
 
-        var plan = new Lazy<JobPlan?>(() => PlanOf(documents, pageRange, settings, capabilities, selected));
+        var range = RangeOf(documents, pageRange);
+        var prefs = selected is null ? new PrinterPrefs() : PrefsOf(selected.Id);
+        var plan = new Lazy<JobPlan?>(() => documents.Count == 0 ? null : PrintJobs.Plan([.. documents.Select(d => d.Loaded)], range, settings, capabilities, prefs));
         return new StateSnapshot(
             s.Property("revision").GetUInt64(), printers, selected, capabilities, settings,
             s.IsNull("task") ? null : PrintTasks.TryParse(s.Text("task")),
@@ -419,12 +478,8 @@ internal sealed partial class StateHost : IDisposable
     private static CertificateRequest CertificateRequestOf(JsonElement e) =>
         new(StateJson.Certificate(e.Property("certificate")), e.Text("name"), e.TextOrNull("device_uuid"));
 
-    /// <summary>
-    /// The plan of the documents for the page range typed. A range that does not parse keeps the last one that did, so the
-    /// preview stays while it is typed.
-    /// </summary>
-    private JobPlan? PlanOf(IReadOnlyList<StateDocument> documents, string pageRange, PrintSettings settings,
-                            PrinterCapabilities? capabilities, PrinterInfo? printer)
+    // A range that does not parse keeps the last one that did, so the preview stays while it is typed.
+    private IReadOnlyList<int>? RangeOf(IReadOnlyList<StateDocument> documents, string pageRange)
     {
         if (documents.Count == 0)
         {
@@ -438,7 +493,6 @@ internal sealed partial class StateHost : IDisposable
             range = parsed.IsSuccess ? parsed.Pages : _lastValidRange;
         }
         _lastValidRange = range;
-        return PrintJobs.Plan([.. documents.Select(d => d.Loaded)], range, settings, capabilities,
-                              printer is null ? new PrinterPrefs() : PrefsOf(printer.Id));
+        return range;
     }
 }

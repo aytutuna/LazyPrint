@@ -37,12 +37,10 @@ public sealed class DocumentListTests
         await adding;
         await waiting;
 
-        // Files that were queued behind the canceled load are not part of it and still go in.
-        await rig.Model.SettledAsync();
         Assert.False(rig.Model.IsAddingFiles);
-        Assert.Equal(["b.pdf"], Names(rig));
+        Assert.Empty(rig.Model.Documents);
         await rig.Model.AddFilesAsync(["c.pdf"]);
-        Assert.Equal(["b.pdf", "c.pdf"], Names(rig));
+        Assert.Equal(["c.pdf"], Names(rig));
     }
 
     [Fact]

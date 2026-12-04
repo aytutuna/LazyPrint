@@ -177,15 +177,21 @@ public sealed class AppViewModelTests
     }
 
     [Fact]
-    public async Task AFailedCapabilitiesReadIsTriedAgainAtTheNextRefresh()
+    public async Task AFailedCapabilitiesReadIsTriedAgainAfterHalfAMinute()
     {
         using var rig = new Rig();
+        var now = DateTimeOffset.UtcNow;
+        rig.Model.Now = () => now;
         rig.Spooler.Queue.Add(Rig.Queue("HP LaserJet", isDefault: true));
         rig.Spooler.Capable["HP LaserJet"] = Rig.Duplex();
         rig.Spooler.CapabilityFailures = 1;
         await rig.Model.RefreshPrintersAsync();
         Assert.Null(rig.Model.SelectedCapabilities);
 
+        await rig.Model.RefreshPrintersAsync();
+        Assert.Null(rig.Model.SelectedCapabilities);
+
+        now += TimeSpan.FromSeconds(31);
         await rig.Model.RefreshPrintersAsync();
 
         Assert.Contains("two-sided-long-edge", rig.Model.SelectedCapabilities!.SidesSupported);

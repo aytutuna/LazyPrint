@@ -17,7 +17,6 @@ public sealed partial class AppViewModel
     private readonly Dictionary<string, JobState> _knownJobs = [];
     private object? _logKey;
 
-    /// <summary>Raised on the view model's thread, after the core handled an action or an event.</summary>
     private void OnChanged()
     {
         bool listChanged;
@@ -83,8 +82,6 @@ public sealed partial class AppViewModel
         while (Jobs.Count > wanted.Count) Jobs.RemoveAt(Jobs.Count - 1);
     }
 
-    // MARK: Files taken from the phone inbox
-
     // Files moved out of the phone inbox that are not open yet; the same, once open and while the document is in the job; and
     // those whose document was removed but that a job which can be printed again may still draw from the file.
     private readonly HashSet<string> _takenPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -109,6 +106,9 @@ public sealed partial class AppViewModel
             _takenOpen.Remove(gone);
             _takenHeld.Add(gone);
         }
+        _knownDocuments.IntersectWith(s.Documents.Select(d => d.Id));
+        var listed = s.Jobs.Select(job => job.Id).ToHashSet();
+        foreach (string gone in _knownJobs.Keys.Where(id => !listed.Contains(id)).ToList()) _knownJobs.Remove(gone);
         foreach (var job in s.Jobs)
         {
             bool known = _knownJobs.TryGetValue(job.Id, out var before);
@@ -138,7 +138,6 @@ public sealed partial class AppViewModel
         }
     }
 
-    /// <summary>Deletes the file a document was taken from the phone inbox as; any other document has none.</summary>
     private void DeleteTaken(string path)
     {
         if (!_takenOpen.Remove(path) && !_takenHeld.Remove(path)) return;
@@ -151,8 +150,6 @@ public sealed partial class AppViewModel
             Trace.TraceWarning($"Could not delete a file from your phone: {e.Message}");
         }
     }
-
-    // MARK: What the core asks the user
 
     private bool _certificateAsked;
     private bool _passwordAsked;
@@ -221,7 +218,6 @@ public sealed partial class AppViewModel
         lock (_asks) _asks.Add(done.Task);
     }
 
-    /// <summary>Completes when the core has nothing in flight and no question to the user is open.</summary>
     internal async Task SettledAsync()
     {
         while (true)

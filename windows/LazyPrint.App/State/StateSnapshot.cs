@@ -6,16 +6,13 @@ namespace LazyPrint.App.State;
 /// <param name="LaidOn">The paper a text document is laid out on; null for any other.</param>
 internal sealed record StateDocument(ulong Id, string Path, LoadedDocument Loaded, LayoutSize? LaidOn);
 
-/// <summary>An error or a notice for the bar above the content.</summary>
 internal sealed record AppError(string Title, string Detail, PrinterProblem? Problem, bool SuggestsTroubleshooter, bool IsNotice);
 
-/// <summary>The card of a two-sided job done by hand.</summary>
 internal sealed record DuplexCard(DuplexStep Step, string Text, int Sheets);
 
 /// <summary>A printer's certificate the user is asked about; answered with <c>TrustCertificate</c> or <c>DeclineCertificate</c> on the core.</summary>
 internal sealed record CertificateRequest(IppCertificateException Certificate, string Name, string? DeviceUuid);
 
-/// <summary>A locked PDF the alert asks the password of.</summary>
 internal sealed record PasswordRequest(string Name, bool Wrong);
 
 /// <summary>
@@ -51,6 +48,5 @@ internal sealed record StateSnapshot(
     string StatusAccessible,
     Lazy<JobPlan?> LazyPlan)
 {
-    /// <summary>The sheets the settings make of the documents, planned in C# from the snapshot; null with nothing to print.</summary>
     public JobPlan? Plan => LazyPlan.Value;
 }

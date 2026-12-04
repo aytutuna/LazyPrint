@@ -27,6 +27,13 @@ public sealed partial class AppViewModel : INotifyPropertyChanged
 
     private StateSnapshot S => _host.Snapshot;
 
+    /// <summary>The clock a failed capabilities read waits on before it is asked again (tests move it).</summary>
+    internal Func<DateTimeOffset> Now
+    {
+        get => _host.Now;
+        set => _host.Now = value;
+    }
+
     // MARK: Published state
 
     /// <summary>

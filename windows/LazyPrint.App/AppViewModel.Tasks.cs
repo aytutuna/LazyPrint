@@ -9,7 +9,12 @@ public sealed partial class AppViewModel
         new(HasPrinter: SelectedPrinter is not null, LazyScanInstalled: _lazyScanInstalled, AppPlatform.Windows);
 
     /// <summary>Looks for Lazy Scan again, off the UI thread: the look can take a couple of seconds.</summary>
-    public async Task RefreshLazyScanAsync() => _lazyScanInstalled = await Task.Run(_system.LazyScanInstalled);
+    public async Task RefreshLazyScanAsync()
+    {
+        _lazyScanInstalled = await Task.Run(_system.LazyScanInstalled);
+        bool installed = _lazyScanInstalled;
+        _host.Act(core => core.SetLazyScanInstalled(installed));
+    }
 
     /// <summary>Whether a task can be started now, and if not, why.</summary>
     public TaskAvailability AvailabilityOf(PrintTask task) => TaskCatalog.Availability(task, TaskContext);
@@ -24,7 +29,6 @@ public sealed partial class AppViewModel
         switch (task)
         {
             case PrintTask.ScanAndPrint:
-                // Whether Lazy Scan is there is looked at again when the menu opens, which the core is not told of.
                 try
                 {
                     _system.OpenLazyScan();

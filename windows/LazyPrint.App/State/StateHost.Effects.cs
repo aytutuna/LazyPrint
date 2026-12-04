@@ -45,10 +45,10 @@ internal sealed partial class StateHost
                 _network?.Trust(StateJson.Certificate(c.Property("certificate")), c.TextOrNull("device_uuid"), c.Text("name"));
                 break;
             case "LoadFile":
-                LoadFile(c.Property("request").GetUInt64(), c.Text("path"), c.TextOrNull("password"));
+                LoadFile(c.Property("request").GetUInt64(), c.Text("path"), c.TextOrNull("password"), SizeOf(c.Property("paper")));
                 break;
             case "Relay":
-                Relay(c.Property("document").GetUInt64(), c.Property("paper"));
+                Relay(c.Property("document").GetUInt64(), SizeOf(c.Property("paper")));
                 break;
             case "SendPass":
                 SendPass(MapJob(c.Property("job")), c.Property("pass").GetInt32(), c.Flag("demo_out_of_paper"), c.Flag("demo_duplex"));
@@ -58,7 +58,6 @@ internal sealed partial class StateHost
                 break;
             case "BeginBackground":
             case "EndBackground":
-                // Windows keeps running when the window is not in front.
                 break;
             case "SaveSettings":
                 SaveSettings(c.Text("json"), c.Flag("debounced"));
@@ -71,7 +70,7 @@ internal sealed partial class StateHost
                 SettingsStore.SavePrinters(_prefs, _directory);
                 break;
             case "SavePendingBacks":
-                SettingsStore.SavePendingBacks(c.TextOrNull("json"), _directory);
+                // Windows does not bring a half-done two-sided job back after a restart.
                 break;
             case "StartTimer":
                 StartTimer(c.Text("timer"), c.Property("millis").GetInt64());
@@ -91,15 +90,41 @@ internal sealed partial class StateHost
         }
     }
 
-    // MARK: Reads
+    private static LayoutSize SizeOf(JsonElement e) => new(e.Property("width").GetDouble(), e.Property("height").GetDouble());
 
-    private void ReadCapabilities(string printerId, string queue) =>
+    private static readonly TimeSpan CapabilityRetry = TimeSpan.FromSeconds(30);
+    private readonly Dictionary<string, DateTimeOffset> _capabilityFailed = [];
+
+    /// <summary>The clock the retry wait of a failed capabilities read is counted on.</summary>
+    internal Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
+
+    /// <summary>The printer is chosen again, so its capabilities are asked for at once even if the last read failed lately.</summary>
+    public void ForgetCapabilityFailure(string printerId)
+    {
+        lock (_gate) _capabilityFailed.Remove(printerId);
+    }
+
+    // The core has no clock, so a read that failed lately is answered as failed again without asking the platform.
+    private void ReadCapabilities(string printerId, string queue)
+    {
+        if (_capabilityFailed.TryGetValue(printerId, out var failed) && Now() - failed < CapabilityRetry)
+        {
+            Answered(CapabilitiesRead(printerId, null));
+            return;
+        }
         Start(_ =>
               {
                   var capabilities = _printers.Capabilities(queue);
-                  return new Answer(CapabilitiesRead(printerId, capabilities));
+                  return new Answer(CapabilitiesRead(printerId, capabilities), () => NoteCapabilities(printerId, capabilities is not null));
               },
-              _ => new Answer(CapabilitiesRead(printerId, null)));
+              _ => new Answer(CapabilitiesRead(printerId, null), () => NoteCapabilities(printerId, false)));
+    }
+
+    private void NoteCapabilities(string printerId, bool read)
+    {
+        if (read) _capabilityFailed.Remove(printerId);
+        else _capabilityFailed[printerId] = Now();
+    }
 
     private static string CapabilitiesRead(string printerId, PrinterCapabilities? capabilities) =>
         StateJson.Event("CapabilitiesRead", new JsonObject
@@ -161,15 +186,13 @@ internal sealed partial class StateHost
     private static string NetworkFailed(ulong request, string printerId) =>
         StateJson.Event("NetworkFailed", new JsonObject { ["request"] = request, ["printer_id"] = printerId });
 
-    // MARK: Files
-
-    private void LoadFile(ulong request, string path, string? password)
+    private void LoadFile(ulong request, string path, string? password, LayoutSize paper)
     {
         _loads++;
         var stop = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, _loadStop.Token);
         Start(async _ =>
               {
-                  var document = await _loader.LoadAsync(path, stop.Token, password).ConfigureAwait(false);
+                  var document = await _loader.LoadAsync(path, stop.Token, password, paper).ConfigureAwait(false);
                   var loaded = StateJson.Loaded(document, document.Kind is DocumentKind.Imposed);
                   return new Answer(FileLoaded(request, new JsonObject { ["Ok"] = loaded }), () =>
                   {
@@ -207,38 +230,66 @@ internal sealed partial class StateHost
     private static string FileLoaded(ulong request, JsonObject result) =>
         StateJson.Event("FileLoaded", new JsonObject { ["request"] = request, ["result"] = result });
 
-    private void Relay(ulong document, JsonElement paperJson)
+    // Answered on the view model's thread once the snapshot is read, so the document is the version the core now lists.
+    private void Relay(ulong document, LayoutSize paper) => Answered(() =>
     {
-        var paper = new LayoutSize(paperJson.Property("width").GetDouble(), paperJson.Property("height").GetDouble());
         var paperNode = new JsonObject { ["width"] = paper.Width, ["height"] = paper.Height };
-        var current = _versions.TryGetValue(document, out var versions) ? versions[^1] : null;
         LoadedDocument? laid = null;
-        if (current is not null)
+        if (_snapshot.Documents.FirstOrDefault(d => d.Id == document) is { } current)
         {
             try
             {
-                laid = _loader.Relayout(current, paper);
+                laid = _loader.Relayout(current.Loaded, paper);
+                if (laid is not null) _versions[document].Add(laid);
+                else if (current.Loaded.Kind is DocumentKind.Imposed && current.Loaded.Pages.All(page => page == paper)) laid = current.Loaded;
             }
             catch (Exception e)
             {
                 Trace.TraceWarning($"A text document was not laid out again: {e.Message}");
             }
         }
-        if (laid is null)
-        {
-            Answered(StateJson.Event("RelayFailed", new JsonObject { ["document"] = document, ["paper"] = paperNode }));
-            return;
-        }
-        versions!.Add(laid);
-        Answered(StateJson.Event("Relaid", new JsonObject
+        if (laid is null) return StateJson.Event("RelayFailed", new JsonObject { ["document"] = document, ["paper"] = paperNode });
+        return StateJson.Event("Relaid", new JsonObject
         {
             ["document"] = document,
             ["paper"] = paperNode,
             ["loaded"] = StateJson.Loaded(laid, true),
-        }));
-    }
+        });
+    });
 
-    // MARK: Printing
+    private void Failed(JsonElement effect, Exception e)
+    {
+        var c = effect.TryGetProperty("c", out var content) ? content : default;
+        switch (effect.Variant())
+        {
+            case "ReadQueues":
+                Answered(StateJson.Event("QueuesFailed"));
+                break;
+            case "ReadCapabilities":
+                Answered(CapabilitiesRead(c.Text("printer_id"), null));
+                break;
+            case "ReadNetwork":
+                Answered(NetworkFailed(c.Property("request").GetUInt64(), c.Text("printer_id")));
+                break;
+            case "LoadFile":
+                Answered(FileLoaded(c.Property("request").GetUInt64(), new JsonObject { ["Err"] = new JsonObject { ["t"] = "Unreadable", ["c"] = e.Message } }));
+                break;
+            case "Relay":
+                var paper = c.Property("paper");
+                Answered(StateJson.Event("RelayFailed", new JsonObject
+                {
+                    ["document"] = c.Property("document").GetUInt64(),
+                    ["paper"] = new JsonObject { ["width"] = paper.Property("width").GetDouble(), ["height"] = paper.Property("height").GetDouble() },
+                }));
+                break;
+            case "SendPass":
+                string jobId = c.Property("job").Text("id");
+                int pass = c.Property("pass").GetInt32();
+                _passes.Remove((jobId, pass));
+                Answered(StateJson.Event("PassEnded", new JsonObject { ["job_id"] = jobId, ["pass"] = pass, ["outcome"] = StateJson.Outcome(e) }));
+                break;
+        }
+    }
 
     private SheetJob MapJob(JsonElement job)
     {
@@ -252,6 +303,7 @@ internal sealed partial class StateHost
             case "Documents":
                 var documents = job.List("documents", d => Resolve(d.Property("id").GetUInt64(), d.Text("path"), d.Property("loaded")));
                 _jobFiles[id] = [.. job.List("documents", d => (d.Text("path"), d.Property("loaded").Property("kind").Variant() == "Pdf"))];
+                _jobDocuments[id] = [.. job.List("documents", d => d.Property("id").GetUInt64())];
                 IReadOnlyList<int>? range = job.IsNull("range") ? null : job.List("range", r => r.GetInt32());
                 var plan = PrintJobs.Plan(documents, range, settings, capabilities, PrefsOf(printer.Id));
                 return new SheetJob(name, printer, capabilities, settings, plan, documents, id);
@@ -274,7 +326,7 @@ internal sealed partial class StateHost
     {
         Demo.OutOfPaper = outOfPaper;
         Demo.Duplex = duplex;
-        var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        var cancel = new CancellationTokenSource();
         _passes[(job.Id, pass)] = cancel;
         var progress = new ProgressReport(status => Post(() => Apply(
             StateJson.Event("PassProgress", new JsonObject { ["job_id"] = job.Id, ["pass"] = pass, ["status"] = StateJson.Status(status) }),
@@ -311,8 +363,6 @@ internal sealed partial class StateHost
     {
         public void Report(JobStatus value) => report(value);
     }
-
-    // MARK: Files on disk
 
     private void SaveSettings(string json, bool debounced)
     {

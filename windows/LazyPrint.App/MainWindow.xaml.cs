@@ -126,8 +126,15 @@ public partial class MainWindow : Window
     private async Task StopJobAndClose()
     {
         _stopping = true;
-        bool stopped = await ViewModel.CancelJobAndWaitAsync();
-        _stopping = false;
+        bool stopped;
+        try
+        {
+            stopped = await ViewModel.CancelJobAndWaitAsync();
+        }
+        finally
+        {
+            _stopping = false;
+        }
         // The pass may have ended while the box was open; then the normal checks run again.
         _closeConfirmed = stopped;
         Close();

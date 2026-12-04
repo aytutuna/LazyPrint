@@ -13,8 +13,6 @@ namespace LazyPrint.App.State;
 /// </summary>
 internal static class StateJson
 {
-    // MARK: Small helpers
-
     private static JsonObject Tag(string name, JsonNode? content = null)
     {
         var tagged = new JsonObject { ["t"] = name };
@@ -50,8 +48,6 @@ internal static class StateJson
 
     /// <summary>The variant name of an enum written as {"t": name, "c": payload}.</summary>
     public static string Variant(this JsonElement element) => element.Text("t");
-
-    // MARK: Events, from the platform's side
 
     public static string Event(string name, JsonNode? content = null) => Tag(name, content).ToJsonString();
 
@@ -179,8 +175,6 @@ internal static class StateJson
         ["is_error"] = problem.IsError,
     };
 
-    // MARK: Capabilities
-
     public static JsonObject Capabilities(PrinterCapabilities c) => new()
     {
         ["name"] = c.Name,
@@ -267,8 +261,6 @@ internal static class StateJson
         _ => Tag("Other", value.ToString()),
     };
 
-    // MARK: Settings
-
     /// <summary>The settings as the state machine takes them: the settings file's keys and the three the file leaves out.</summary>
     public static string Settings(PrintSettings settings)
     {
@@ -293,8 +285,6 @@ internal static class StateJson
     public static T FileOf<T>(string text) where T : class => StoreFiles.Decode<T>(Encoding.UTF8.GetBytes(text));
 
     public static string FileText<T>(T value) => JsonSerializer.Serialize(value, StoreFiles.JsonOptions);
-
-    // MARK: From the state machine
 
     public static PrinterAddress Address(JsonElement e) =>
         PrinterAddress.Create(e.Flag("secure"), e.Text("host"), e.Number("port"), e.Text("resource_path"))

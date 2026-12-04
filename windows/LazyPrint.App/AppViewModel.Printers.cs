@@ -234,6 +234,7 @@ public sealed partial class AppViewModel
     /// <summary>Uses the printer for the next job; the choice is kept in the settings.</summary>
     public async Task SelectPrinterAsync(string id)
     {
+        _host.ForgetCapabilityFailure(id);
         _host.Act(core => core.SelectPrinter(id));
         await SettledAsync();
     }
