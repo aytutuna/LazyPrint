@@ -10,7 +10,7 @@
 //! not meaningful: two threads interleaving actions still get a state nobody planned.
 //!
 //! Every method returns a `Result`, because Swift and C# abort the app on a panic from a method that declares no
-//! error. A panic inside a call poisons the mutex, so every later call answers `StateError::Unexpected`.
+//! error. A panic inside a call poisons the mutex; later calls recover it and go on with the state as it was left.
 //!
 //! JSON rules. Struct fields keep their Rust names (snake_case); an `Option` that is none is `null`; a tuple is an
 //! array. An enum that carries data is `{"t": "Name", "c": payload}` and one of its unit variants is `{"t": "Name"}`;
@@ -117,10 +117,10 @@ pub struct StateCore {
 }
 
 impl StateCore {
+    /// A call that panicked leaves the lock poisoned. The state is plain data, so the next call takes it as it was left
+    /// instead of failing every call from then on; the host reports the panic itself.
     fn core(&self) -> Result<MutexGuard<'_, Core>, StateError> {
-        self.inner.lock().map_err(|_| StateError::Unexpected {
-            reason: "an earlier call failed inside the core".into(),
-        })
+        Ok(self.inner.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -526,4 +526,24 @@ pub fn parse_capabilities(ipp_response: Vec<u8>) -> Result<String, StateError> {
     json_of(&lazy_ipp::capabilities::Capabilities::from_message(
         &message,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_after_a_panic_still_works() {
+        let core = StateCore::new("{}".into()).unwrap();
+        let held = core.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = held.inner.lock().unwrap();
+            panic!("inside the core");
+        })
+        .join();
+        assert!(core.inner.is_poisoned());
+
+        core.show_error("Title".into(), "Detail".into()).unwrap();
+        assert!(core.snapshot().unwrap().contains("\"Detail\""));
+    }
 }
